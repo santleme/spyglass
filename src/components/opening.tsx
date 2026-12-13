@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { BLUE, noise, PALE, piece, SHAPES } from "./pixels";
+import { BRAND, GRAIN_RGB, noise, PIECE, piece, SHAPES, LILAC, WHITE } from "./pixels";
 
 const SEEN_KEY = "spyglass-opening";
 
@@ -43,10 +43,10 @@ export function Opening() {
       const left = Math.round(w / 2 - size * 3);
       const rowTop = cy - size / 2;
       canvas.style.background = 'transparent';
-      ctx.fillStyle = BLUE;
+      ctx.fillStyle = BRAND;
       ctx.fillRect(0, 0, w, h);
       // The same dithered grain as the hero.
-      ctx.fillStyle = 'rgba(27,42,107,.35)';
+      ctx.fillStyle = `rgba(${GRAIN_RGB},.35)`;
       for (let i = 0; i < 500; i++)
         ctx.fillRect(Math.floor((noise(i) * w) / 4) * 4, Math.floor((noise(i + 900) * h) / 4) * 4, 4, 4);
 
@@ -56,7 +56,7 @@ export function Opening() {
       // Cut the opening out of the cover: this is what reveals the page.
       ctx.clearRect(w / 2 - spread, cy - half, spread * 2, half * 2);
       if (grow > 0) {
-        ctx.fillStyle = PALE;
+        ctx.fillStyle = PIECE;
         for (let x = w / 2 - spread; x < w / 2 + spread; x += 10) {
           ctx.globalAlpha = (1 - grow) * noise(x);
           ctx.fillRect(x, cy - half - 6, 6, 6);
@@ -69,8 +69,8 @@ export function Opening() {
       const fall = clamp(t / 600);
       const dropY = rowTop - size - (1 - Math.floor(fall * 12) / 12) * (cy + size * 3);
       if (t < 800) {
-        for (const i of [0, 1, 4, 5]) piece(ctx, [[0, 0]], left + i * size, rowTop, size, '#8795d0');
-        piece(ctx, SHAPES.O, left + size * 2, dropY, size, t > 600 && t < 700 ? '#fff' : PALE);
+        for (const i of [0, 1, 4, 5]) piece(ctx, [[0, 0]], left + i * size, rowTop, size, LILAC);
+        piece(ctx, SHAPES.O, left + size * 2, dropY, size, t > 600 && t < 700 ? WHITE : PIECE);
       } else {
         // What sits above the completed row drops away with it.
         const age = clamp((t - 800) / 700);
@@ -84,7 +84,7 @@ export function Opening() {
           left + size * 2,
           rowTop - size + age * size * 2,
           size,
-          PALE,
+          PIECE,
         );
         ctx.globalAlpha = 1;
         const bit = size / 4;
@@ -99,13 +99,13 @@ export function Opening() {
           const life = clamp((t - born) / 550);
           if (t < born) {
             if (inRow) {
-              ctx.fillStyle = PALE;
+              ctx.fillStyle = PIECE;
               ctx.fillRect(x, y, bit - 1, bit - 1);
             }
             continue;
           }
           ctx.globalAlpha = 1 - life;
-          ctx.fillStyle = noise(i) > 0.5 ? '#fff' : '#8795d0';
+          ctx.fillStyle = noise(i) > 0.5 ? WHITE : LILAC;
           ctx.fillRect(
             x0 + (noise(i + 1) - 0.5) * 120 * ease(life),
             y + (noise(i + 2) - 0.5) * 160 * ease(life),

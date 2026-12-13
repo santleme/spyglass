@@ -7,10 +7,52 @@ Processing is done on Spyglass servers through the `spyglass` command line tool.
 to approve the budget (and the first upload), with the estimate attached. When nothing names the objects,
 `spyglass discover` names them (10 credits per sampled frame) and `annotate --objects auto` discovers then labels. Annotations are model output and are not human reviewed.
 
-## Docs
+Every page is also available as Markdown: add `.md` to its URL. All the docs in one file: https://spyglass-roan.vercel.app/llms-full.txt
 
+## Get started
+
+- [Quickstart](https://spyglass-roan.vercel.app/docs/quickstart.md): install, sign in, estimate and annotate your first input
+- [Installation](https://spyglass-roan.vercel.app/docs/installation.md): requirements, install, update and uninstall the CLI
+- [Concepts](https://spyglass-roan.vercel.app/docs/concepts.md): inputs, objects, frames, jobs, credits, datasets and job states
+- [Authentication](https://spyglass-roan.vercel.app/docs/authentication.md): invite links, browser login, tokens for CI and HTTP
+- [Pricing](https://spyglass-roan.vercel.app/docs/pricing.md): credits, spending limits and estimates
+
+## Core features
+
+- [Object extraction](https://spyglass-roan.vercel.app/docs/object-extraction.md): how object names are written and numbered
+- [Image segmentation](https://spyglass-roan.vercel.app/docs/image-segmentation.md): boxes and masks from SAM 3, score threshold and polygon limits
+- [Automatic labeling](https://spyglass-roan.vercel.app/docs/automatic-labeling.md): the labeling steps, frame selection and failed inputs
+- [Dataset generation](https://spyglass-roan.vercel.app/docs/dataset-generation.md): output folders, files and report fields
+- [Batch processing](https://spyglass-roan.vercel.app/docs/batch-processing.md): many inputs per job, jobs commands, result retention
+- [Export formats](https://spyglass-roan.vercel.app/docs/export-formats.md): COCO, YOLO and YOLO-seg
+
+## Use cases
+
+- [Computer vision datasets](https://spyglass-roan.vercel.app/docs/use-cases/computer-vision-datasets.md): a labeled dataset from footage, then training
+- [AI agents](https://spyglass-roan.vercel.app/docs/use-cases/ai-agents.md): how an agent sets up and runs Spyglass safely
+- [Data annotation](https://spyglass-roan.vercel.app/docs/use-cases/data-annotation.md): reviewing labels before training
+- [ML pipelines](https://spyglass-roan.vercel.app/docs/use-cases/ml-pipelines.md): running Spyglass in scripts and CI
+
+## Developers
+
+- [CLI reference](https://spyglass-roan.vercel.app/docs/cli-reference.md): every command, option and exit code
+- [API reference](https://spyglass-roan.vercel.app/docs/api-reference.md): every HTTP endpoint and the error shape
+- [Integration guides](https://spyglass-roan.vercel.app/docs/integration-guides.md): a full job over HTTP, with curl and the CLI
+- [Configuration](https://spyglass-roan.vercel.app/docs/configuration.md): environment variables and the config file
+- [Limits and errors](https://spyglass-roan.vercel.app/docs/limits-and-errors.md): file sizes, frame counts, job limits and error codes
+
+## Performance
+
+- [Benchmarks](https://spyglass-roan.vercel.app/docs/benchmarks.md): what is measured, and the published SAM 3 results
+- [Methodology](https://spyglass-roan.vercel.app/docs/methodology.md): how to measure a job so that others can repeat it
+- [Known limitations](https://spyglass-roan.vercel.app/docs/known-limitations.md): what the labels cannot tell you
+
+## Resources
+
+- [Documentation for AI agents](https://spyglass-roan.vercel.app/docs/agents.md): how agents read these docs
+- [FAQ](https://spyglass-roan.vercel.app/docs/faq.md): short answers to common questions
+- [Troubleshooting](https://spyglass-roan.vercel.app/docs/troubleshooting.md): messages, exit codes and fixes
 - [Agent skill](https://spyglass-roan.vercel.app/skill.md): how an agent should set up and use Spyglass
-- [Documentation](https://spyglass-roan.vercel.app/docs.md): install, commands, limits, formats, privacy, HTTP API
 - [Home page as markdown](https://spyglass-roan.vercel.app/index.md): what Spyglass is and how to get access
 
 ## Code

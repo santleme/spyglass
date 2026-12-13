@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { NAVY, noise, PALE, reducedMotion, runScene } from "./pixels";
+import { BRAND, MASK_RGB, SEA_MID, PIECE, ISLAND, noise, reducedMotion, runScene, WHITE } from "./pixels";
 
 type Verdict = "keep" | "duplicate";
 
@@ -17,27 +17,27 @@ function frame(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h
   const { verdict, at } = FRAMES[index];
   const dropped = seen && verdict !== "keep";
   ctx.globalAlpha = dropped ? 0.28 : 1;
-  ctx.fillStyle = "#5a70bd";
+  ctx.fillStyle = SEA_MID;
   ctx.fillRect(x, y, w, h);
-  ctx.fillStyle = NAVY;
+  ctx.fillStyle = ISLAND;
   ctx.fillRect(x, y + h * 0.7, w, h * 0.3);
   const unit = Math.max(4, Math.round(w / 14));
   const ox = x + unit + at * unit * 1.4;
   const oy = y + h * 0.7 - unit * 3;
   const cells = [[0, 1], [1, 1], [2, 1], [1, 0], [0, 2], [2, 2]];
-  ctx.fillStyle = PALE;
+  ctx.fillStyle = PIECE;
   for (const [cx, cy] of cells) ctx.fillRect(ox + cx * unit, oy + cy * unit, unit - 1, unit - 1);
   ctx.globalAlpha = 1;
   if (seen && verdict === "keep") {
     // Kept frames get a mask over the object, as a segmentation model would propose.
-    ctx.fillStyle = "rgba(255,255,255,.3)";
+    ctx.fillStyle = `rgba(${MASK_RGB},.35)`;
     for (const [cx, cy] of cells) ctx.fillRect(ox + cx * unit - 2, oy + cy * unit - 2, unit + 3, unit + 3);
-    ctx.strokeStyle = "#fff";
+    ctx.strokeStyle = WHITE;
     ctx.lineWidth = 2;
     ctx.strokeRect(ox - 4, oy - 4, unit * 3 + 7, unit * 3 + 7);
   }
   if (dropped) {
-    ctx.fillStyle = "#263fa9";
+    ctx.fillStyle = BRAND;
     for (let i = 0; i < 12; i++) ctx.fillRect(x + noise(index * 20 + i) * (w - 6), y + noise(index * 40 + i) * (h - 6), 5, 5);
   }
 }

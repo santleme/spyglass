@@ -1,7 +1,34 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url><loc>https://spyglass-roan.vercel.app/</loc></url>
-  <url><loc>https://spyglass-roan.vercel.app/docs.md</loc></url>
+  <url><loc>https://spyglass-roan.vercel.app/docs</loc></url>
+  <url><loc>https://spyglass-roan.vercel.app/docs/quickstart</loc></url>
+  <url><loc>https://spyglass-roan.vercel.app/docs/installation</loc></url>
+  <url><loc>https://spyglass-roan.vercel.app/docs/concepts</loc></url>
+  <url><loc>https://spyglass-roan.vercel.app/docs/authentication</loc></url>
+  <url><loc>https://spyglass-roan.vercel.app/docs/pricing</loc></url>
+  <url><loc>https://spyglass-roan.vercel.app/docs/object-extraction</loc></url>
+  <url><loc>https://spyglass-roan.vercel.app/docs/image-segmentation</loc></url>
+  <url><loc>https://spyglass-roan.vercel.app/docs/automatic-labeling</loc></url>
+  <url><loc>https://spyglass-roan.vercel.app/docs/dataset-generation</loc></url>
+  <url><loc>https://spyglass-roan.vercel.app/docs/batch-processing</loc></url>
+  <url><loc>https://spyglass-roan.vercel.app/docs/export-formats</loc></url>
+  <url><loc>https://spyglass-roan.vercel.app/docs/use-cases/computer-vision-datasets</loc></url>
+  <url><loc>https://spyglass-roan.vercel.app/docs/use-cases/ai-agents</loc></url>
+  <url><loc>https://spyglass-roan.vercel.app/docs/use-cases/data-annotation</loc></url>
+  <url><loc>https://spyglass-roan.vercel.app/docs/use-cases/ml-pipelines</loc></url>
+  <url><loc>https://spyglass-roan.vercel.app/docs/cli-reference</loc></url>
+  <url><loc>https://spyglass-roan.vercel.app/docs/api-reference</loc></url>
+  <url><loc>https://spyglass-roan.vercel.app/docs/integration-guides</loc></url>
+  <url><loc>https://spyglass-roan.vercel.app/docs/configuration</loc></url>
+  <url><loc>https://spyglass-roan.vercel.app/docs/limits-and-errors</loc></url>
+  <url><loc>https://spyglass-roan.vercel.app/docs/benchmarks</loc></url>
+  <url><loc>https://spyglass-roan.vercel.app/docs/methodology</loc></url>
+  <url><loc>https://spyglass-roan.vercel.app/docs/known-limitations</loc></url>
+  <url><loc>https://spyglass-roan.vercel.app/docs/agents</loc></url>
+  <url><loc>https://spyglass-roan.vercel.app/docs/faq</loc></url>
+  <url><loc>https://spyglass-roan.vercel.app/docs/troubleshooting</loc></url>
+  <url><loc>https://spyglass-roan.vercel.app/llms-full.txt</loc></url>
   <url><loc>https://spyglass-roan.vercel.app/skill.md</loc></url>
   <url><loc>https://spyglass-roan.vercel.app/llms.txt</loc></url>
   <url><loc>https://spyglass-roan.vercel.app/index.md</loc></url>

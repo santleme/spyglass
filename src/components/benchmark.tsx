@@ -16,6 +16,8 @@ const ROWS: Row[] = [
 ];
 
 const TOP = 72.8;
+/** Length of the race, in ms, from the first frame in view to the last score. */
+const RACE_MS = 3000;
 
 /** A piece in a fixed 28x28 box, turned by quarter steps while it travels. */
 function Piece({ cells, turn, ghost }: { cells: Cells; turn: number; ghost?: boolean }) {
@@ -39,43 +41,40 @@ function Piece({ cells, turn, ghost }: { cells: Cells; turn: number; ghost?: boo
 }
 
 export function Benchmark() {
-  // The race clock is a score, driven by scrolling: each piece stops at its own.
-  const [clock, setClock] = useState(TOP);
-  const section = useRef<HTMLElement>(null);
-  const bench = useRef<HTMLDivElement>(null);
+  // The race clock is a score. It starts at 0 and runs once, when the board first comes into view.
+  const [clock, setClock] = useState(0);
   const board = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    if (!board.current) return;
+    const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
     let frame = 0;
-    const measure = () => {
-      frame = 0;
-      if (!section.current || !bench.current || !board.current) return;
-      const view = window.innerHeight;
-      // Pinned: progress through the tall section. Otherwise: the board's way up the screen.
-      const outer = section.current.getBoundingClientRect();
-      const progress =
-        getComputedStyle(bench.current).position === "sticky"
-          ? -outer.top / ((outer.height - view) * 0.85)
-          : (view * 0.9 - board.current.getBoundingClientRect().top) / (view * 0.6);
-      setClock(Math.min(1, Math.max(0, progress)) * TOP);
+    let start: number | null = null;
+    const run = (now: number) => {
+      start ??= now;
+      const t = Math.min(1, (now - start) / RACE_MS);
+      setClock((1 - (1 - t) ** 3) * TOP);
+      if (t < 1) frame = requestAnimationFrame(run);
     };
-    const schedule = () => {
-      frame ||= requestAnimationFrame(measure);
-    };
-    schedule();
-    window.addEventListener("scroll", schedule, { passive: true });
-    window.addEventListener("resize", schedule);
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (!entry.isIntersecting) return;
+        observer.disconnect();
+        if (reduced) setClock(TOP);
+        else frame = requestAnimationFrame(run);
+      },
+      { threshold: 0.4 },
+    );
+    observer.observe(board.current);
     return () => {
+      observer.disconnect();
       cancelAnimationFrame(frame);
-      window.removeEventListener("scroll", schedule);
-      window.removeEventListener("resize", schedule);
     };
   }, []);
 
   return (
-    <section className="band race" id="benchmark" ref={section}>
-      <div className="wrap bench" ref={bench}>
+    <section className="band race" id="benchmark">
+      <div className="wrap bench">
         <div className="bench-side">
           <h2>Segmentation accuracy</h2>
           <p>SA-Co/Gold: find and mask every instance of a concept named in text.</p>
@@ -85,7 +84,7 @@ export function Benchmark() {
             <div><dt>Spyglass</dt><dd>not yet scored</dd></div>
           </dl>
           <a href="https://github.com/facebookresearch/sam3#sa-co-dataset">SAM 3 results →</a>
-          <p className="kicker">Scroll to compare. Each piece stops at its published score.</p>
+          <p className="kicker">Each piece stops at its published score.</p>
         </div>
 
         <div className="board" ref={board}>

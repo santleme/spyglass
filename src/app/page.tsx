@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { Benchmark } from "@/components/benchmark";
 import { BetaBanner } from "@/components/beta-banner";
 import { Definition } from "@/components/definition";
@@ -5,7 +6,6 @@ import { FlowScene, type Step } from "@/components/flow-scene";
 import { FrameDemo } from "@/components/frame-demo";
 import { CopyButton } from "@/components/copy-button";
 import { CostEstimator } from "@/components/cost-estimator";
-import { Faq } from "@/components/faq";
 import { OutputExplorer } from "@/components/output-explorer";
 import { HeroScene } from "@/components/hero-scene";
 import { Opening } from "@/components/opening";
@@ -57,10 +57,7 @@ export default function Home() {
                 <Logo describedBy="define-top" />
               </Definition>
               <nav>
-                <a href="#how">How it works</a>
-                <a href="#cli">CLI</a>
-                <a href="#benchmark">Benchmark</a>
-                <a href="#evidence">Evidence</a>
+                <Link href="/docs">Docs</Link>
                 <a className="button" href="#demo">
                   Request access
                 </a>
@@ -105,8 +102,8 @@ export default function Home() {
     --frames 200 --format yolo-seg --max-credits 200`}</code>
           </pre>
           <p>
-            <a href="/docs.md">Documentation</a> · <a href="/skill.md">Agent skill</a> · <a href="/llms.txt">llms.txt</a> ·{" "}
-            <a href="https://github.com/santleme/spyglass">Source</a>
+            <Link href="/docs/cli-reference">Commands</Link> · <a href="/skill.md">Agent skill</a> ·{" "}
+            <a href="/llms.txt">llms.txt</a>
           </p>
         </section>
 
@@ -121,8 +118,6 @@ export default function Home() {
         <Benchmark />
 
         <Why />
-
-        <Faq />
 
         <section className="demo" id="demo">
           <div className="wrap">

@@ -1,6 +1,6 @@
 {
   "name": "@spyglass-ai/cli",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Turn images and videos into annotated computer vision datasets by naming what to find. Built for AI agents.",
   "type": "module",
   "bin": {

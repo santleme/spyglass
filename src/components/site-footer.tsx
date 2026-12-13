@@ -6,8 +6,8 @@ import { LocalTime } from "./local-time";
 const SOURCES = [...new Map([...DATA, ...CASE].map((item) => [item.url, item.source]))];
 
 const COLUMNS = [
-  { title: "Product", links: [["#how", "How it works"], ["#output", "Output formats"], ["#cost", "Credits"], ["#benchmark", "Benchmark"], ["#cli", "Command line"], ["/docs.md", "Documentation"], ["#demo", "Request access"]] },
-  { title: "Research", links: [["#evidence", "Why it matters"], ["#faq", "Questions"], ["https://github.com/santleme/spyglass", "Source code"]] },
+  { title: "Product", split: true, links: [["#how", "How it works"], ["#output", "Output formats"], ["#cost", "Credits"], ["#benchmark", "Benchmark"], ["#cli", "Command line"], ["/docs", "Docs"], ["#demo", "Request access"]] },
+  { title: "Research", links: [["#evidence", "Why it matters"], ["https://github.com/santleme/spyglass", "Source code"]] },
 ];
 
 export function SiteFooter({ logo }: { logo: ReactNode }) {
@@ -16,11 +16,10 @@ export function SiteFooter({ logo }: { logo: ReactNode }) {
       <div className="wrap footer-grid">
         <div>
           <Definition id="define-footer">{logo}</Definition>
-          <p>Video curation and labeling for computer vision.</p>
           <span className="badge">★ beta tester ★</span>
         </div>
         {COLUMNS.map((column) => (
-          <nav key={column.title} aria-label={column.title}>
+          <nav key={column.title} aria-label={column.title} className={column.split ? "split" : undefined}>
             <h2>{column.title}</h2>
             <ul>
               {column.links.map(([href, label]) => (

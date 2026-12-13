@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 
-/** 1 credit is 1 image, and a job takes at most 2,000 (public/docs.md). */
+/** 1 credit is 1 image, and a job takes at most 2,000 (public/docs/limits-and-errors.md). */
 export function CostEstimator() {
   const [images, setImages] = useState(200);
   return (

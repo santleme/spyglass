@@ -24,8 +24,8 @@ export function OutputExplorer() {
             </button>
           ))}
         </div>
+        <p className="terminal-command">--format {format.id}</p>
         <div className="screen" aria-live="polite">
-          <p>--format {format.id}</p>
           <ul>
             {[...format.tree, "manifest.json", "report.json"].map((file) => (
               <li key={`${format.id}-${file}`}>{file}</li>

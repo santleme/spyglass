@@ -10,13 +10,13 @@ const mono = IBM_Plex_Mono({ variable: "--font-plex", subsets: ["latin"], weight
 
 export const metadata: Metadata = {
   metadataBase: new URL("https://spyglass-roan.vercel.app"),
-  title: "Spyglass: computer vision for AI agents",
+  title: "spyglass",
   description: "Turn images and video into labeled datasets by naming what to find. Boxes and masks in COCO and YOLO, from the command line. Private beta.",
   alternates: { canonical: "/", types: { "text/markdown": "/index.md" } },
   openGraph: { title: "Spyglass: let your agent see more", description: "Name the objects, get a labeled dataset. Built for AI agents.", url: "/", siteName: "Spyglass", type: "website" },
 };
 
-export const viewport: Viewport = { themeColor: "#263fa9" };
+export const viewport: Viewport = { themeColor: "#3F3DA1" };
 
 // Runs before first paint, so the page never flashes ahead of the opening.
 // Automated browsers (agents) skip it.
