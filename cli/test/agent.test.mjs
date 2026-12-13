@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
+import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -90,4 +91,19 @@ test("doctor separates reachability from login", async () => {
   const downChecks = JSON.parse(down.stdout);
   assert.equal(downChecks.reachable, false);
   assert.equal(downChecks.authenticated, false);
+});
+
+test("CLI version comes from package metadata", async () => {
+  const pkg = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
+  const version = await run(["--version"]);
+  assert.equal(version.code, 0);
+  assert.equal(version.stdout.trim(), pkg.version);
+});
+
+test("direct file URLs cannot target loopback, private IPs, or localhost aliases", async () => {
+  for (const url of ["http://127.0.0.1/photo.jpg", "http://192.168.1.20/photo.jpg", "http://[::1]/photo.jpg", "http://service.localhost/photo.jpg"]) {
+    const result = await run(["estimate", url, "--objects", "cat"]);
+    assert.equal(result.code, 2, url);
+    assert.equal(JSON.parse(result.stdout).error.code, "unsafe_url", url);
+  }
 });

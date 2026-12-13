@@ -280,6 +280,19 @@ const sql = (command) => {
 const issue = (email, ref, credits) => call("/v1/admin/invites", { method: "POST", token: vars.ADMIN_SECRET, json: { email, credits, ref } });
 const opens = async (link) => (await call("/v1/auth/invite", { method: "POST", json: { invite: link.split("#")[1] }, headers: { "cf-connecting-ip": `open${Math.random()}` } })).status;
 
+test("retention removes terminal job metadata even after a prolonged cron outage", async () => {
+  const { token } = await account("retention", 5);
+  const job = (await create(token, "retention-old")).data;
+  await cancel(token, job.id);
+  const old = Math.floor(Date.now() / 1000) - 4 * 86400;
+  sql(`UPDATE jobs SET updated_at = ${old} WHERE id = '${job.id}'`);
+  const before = (await call("/v1/credits", { token })).data.balance;
+  const scheduled = await fetch(`${API}/cdn-cgi/local/scheduled`);
+  assert.equal(scheduled.status, 200);
+  assert.equal((await call(`/v1/jobs/${job.id}`, { token })).status, 404);
+  assert.equal((await call("/v1/credits", { token })).data.balance, before, "billing ledger is retained");
+});
+
 test("a failed activation keeps neither the grant nor the link, and the same ref then works", async () => {
   const email = `atomic-${run}@example.com`, ref = `atomic-b-${run}`;
   const first = (await issue(email, `atomic-a-${run}`, 5)).data;

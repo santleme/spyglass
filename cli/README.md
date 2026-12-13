@@ -17,7 +17,8 @@ Without a browser (CI), set `SPYGLASS_TOKEN` and `SPYGLASS_API`.
 Exit codes: 0 ok, 1 failed, 2 bad usage, 3 not logged in, 4 over budget or no credits, 5 still running.
 
 A direct link to a video or image works as input; your machine downloads it and then uploads it. Web pages such as
-YouTube are not supported. Files up to 2 GB per job.
+YouTube are not supported. Links and redirects must resolve to public hosts; local/private network addresses and
+HTTPS-to-HTTP redirects are rejected. Files up to 2 GB per job.
 
 Running the same `annotate` again resumes the same job instead of paying twice.
 

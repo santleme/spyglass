@@ -587,9 +587,16 @@ export default {
       .bind(now() - STUCK, now() - QUEUE_LIMIT).all<{ id: string }>();
     // Retry aborts without deleting a completed job's retained results just because one abort failed.
     for (const job of stranded.results) await abortMultipartUploads(env, `${job.id}/`);
-    const old = await env.DB.prepare("SELECT id FROM jobs WHERE state IN ('completed','failed','cancelled') AND updated_at < ? AND updated_at > ?")
-      .bind(now() - RETENTION, now() - RETENTION - 2 * 86400).all<{ id: string }>();
-    for (const job of old.results) await purge(env, `${job.id}/`);
+    // Process a bounded batch every tick. Do not put an upper age bound here: after
+    // a prolonged cron outage, jobs older than the R2 lifecycle backstop still need
+    // their D1 metadata removed. Keep ledger rows as the durable billing audit.
+    const old = await env.DB.prepare("SELECT id FROM jobs WHERE state IN ('completed','failed','cancelled') AND updated_at < ? ORDER BY updated_at LIMIT 100")
+      .bind(now() - RETENTION).all<{ id: string }>();
+    for (const job of old.results) {
+      await purge(env, `${job.id}/`);
+      await env.DB.prepare("DELETE FROM jobs WHERE id = ? AND state IN ('completed','failed','cancelled') AND updated_at < ?")
+        .bind(job.id, now() - RETENTION).run();
+    }
     await env.DB.prepare("DELETE FROM devices WHERE expires_at < ?").bind(now()).run();
     const minute = Math.floor(now() / 60);
     await env.DB.prepare("DELETE FROM hits WHERE (CAST(substr(key, 1, instr(key, ':') - 1) AS INTEGER) > 0 AND CAST(substr(key, 1, instr(key, ':') - 1) AS INTEGER) < ?) OR (CAST(substr(key, 1, instr(key, ':') - 1) AS INTEGER) = 0 AND rowid < (SELECT MAX(rowid) - 10000 FROM hits))")

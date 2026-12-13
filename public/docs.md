@@ -65,7 +65,8 @@ not prove an object is absent. `data.yaml` uses the same images for train and va
 ## Privacy
 
 Files are uploaded to private storage (Cloudflare R2) and processed on Modal GPUs. Inputs are deleted after
-processing and results about 24 hours after the job finishes. Customer data is not used to train models.
+processing. Finished job metadata and result files are removed after about 24 hours; the credit ledger is retained
+for billing history. Customer data is not used to train models.
 Do not upload patient information or other data you are not allowed to share. Spyglass claims no compliance
 certification.
 

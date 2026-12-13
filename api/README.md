@@ -72,5 +72,6 @@ Locally, secrets go in `.dev.vars`; in production, `wrangler secret put <name>`.
 - Payments (Stripe): credits are only granted by the admin.
 - Accounts are invite-link based; there is no self sign-up or email verification. A link stays valid until a new one is made.
 - A job that fails is free for the user, although the GPU may already have run.
+- Finished job metadata and result files are purged after about 24 hours; the append-only credit ledger remains for billing history.
 - Uploads and results pass through the Worker (50 MB parts, 2 GB per job). Presigned R2 URLs would take the load off the Worker.
 - Rate limiting is a D1 counter; add Cloudflare's rate limiting rules before opening it up.
