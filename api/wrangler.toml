@@ -15,7 +15,7 @@ bucket_name = "spyglass-files"
 crons = ["*/15 * * * *"] # expire files and release stuck jobs
 
 [vars]
-DAILY_UNIT_CAP = "2000"
+DAILY_UNIT_CAP = "10000"
 MONTHLY_UNIT_CAP = "20000"
 RESULT_FILE_RATE_LIMIT = "5000"
 DEVICE_POLL_RATE_LIMIT = "60"

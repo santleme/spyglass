@@ -42,7 +42,7 @@ Running the same `annotate` again resumes the same job instead of paying twice.
 
 - Images: .jpg .jpeg .png .webp .bmp, up to 50 MB and 8192 px per side.
 - Videos: .mp4 .mov .mkv .webm .avi, up to 2 hours.
-- Per job: 200 files, 2 GB, 500 images, 10 objects to find. Two active jobs per account.
+- Per job: 200 files, 2 GB, 2,000 images, 10 objects to find. Four active jobs per account.
 
 ## Output
 

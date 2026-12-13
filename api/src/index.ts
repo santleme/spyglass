@@ -15,12 +15,13 @@ export interface Env {
   DEVICE_POLL_RATE_LIMIT?: string;
 }
 
-const LIMITS = { files: 200, fileBytes: 2 * 1024 ** 3, jobBytes: 2 * 1024 ** 3, partBytes: 50 * 1024 ** 2, frames: 500, concepts: 10, activeJobs: 2, perMinute: 600, resultFilesPerMinute: 5000 };
+const LIMITS = { files: 200, fileBytes: 2 * 1024 ** 3, jobBytes: 2 * 1024 ** 3, partBytes: 50 * 1024 ** 2, frames: 2000, concepts: 10, activeJobs: 4, perMinute: 600, resultFilesPerMinute: 5000 };
 const FORMATS = ["coco", "yolo", "yolo-seg"];
 const VIDEO = /\.(mp4|mov|mkv|webm|avi)$/i;
 const MEDIA = /\.(jpe?g|png|webp|bmp|mp4|mov|mkv|webm|avi)$/i;
 const RETENTION = 24 * 3600;
-const STUCK = 45 * 60;
+const STUCK = 45 * 60; // uploading with no progress
+const PROCESSING_LIMIT = 75 * 60; // runner timeout is 60 minutes; allow result delivery after it
 const QUEUE_LIMIT = 4 * 3600; // jobs run one at a time, so waiting can be long
 
 type FileSpec = { name: string; size: number };
@@ -117,7 +118,7 @@ const view = (job: Job) => ({
 });
 
 async function reconcile(env: Env, job: Job) {
-  if (["uploading", "queued", "processing"].includes(job.state) && now() - job.updated_at > (job.state === "queued" ? QUEUE_LIMIT : STUCK)) {
+  if (["uploading", "queued", "processing"].includes(job.state) && now() - job.updated_at > (job.state === "queued" ? QUEUE_LIMIT : job.state === "processing" ? PROCESSING_LIMIT : STUCK)) {
     await finish(env, job, "failed", 0, { error: "Timed out. Nothing was charged." });
     return (await env.DB.prepare("SELECT * FROM jobs WHERE id = ?").bind(job.id).first<Job>())!;
   }

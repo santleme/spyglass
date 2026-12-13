@@ -81,11 +81,10 @@ test("concurrent jobs cannot overspend", async () => {
   assert.equal(await balance(token), 0);
 });
 
-test("at most two active jobs", async () => {
+test("at most four active jobs", async () => {
   const { token } = await account("active", 10);
-  await create(token, "1");
-  await create(token, "2");
-  assert.equal((await create(token, "3")).status, 429);
+  for (const key of ["1", "2", "3", "4"]) await create(token, key);
+  assert.equal((await create(token, "5")).status, 429);
 });
 
 test("users cannot see or touch each other's jobs", async () => {

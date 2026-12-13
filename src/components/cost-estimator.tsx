@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 
-/** 1 credit is 1 image, and a job takes at most 500 (public/docs.md). */
+/** 1 credit is 1 image, and a job takes at most 2,000 (public/docs.md). */
 export function CostEstimator() {
   const [images, setImages] = useState(200);
   return (
@@ -18,7 +18,7 @@ export function CostEstimator() {
           <output htmlFor="images">
             <strong>{images}</strong> credits at most
           </output>
-          <input id="images" type="range" min={10} max={500} step={10} value={images} onChange={(event) => setImages(Number(event.target.value))} />
+          <input id="images" type="range" min={10} max={2000} step={10} value={images} onChange={(event) => setImages(Number(event.target.value))} />
           <pre>
             <code>{`spyglass annotate ./video.mp4 --objects "hand" \\
   --frames ${images} --max-credits ${images}`}</code>

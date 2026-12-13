@@ -166,7 +166,7 @@ async function download(jobId: string, output: string) {
   }
 }
 
-async function follow(jobId: string, minutes = 45) {
+async function follow(jobId: string, minutes = 90) {
   let last = "";
   for (const end = Date.now() + minutes * 60_000; Date.now() < end; await new Promise((r) => setTimeout(r, 2000))) {
     const job = await json<Job>(`/v1/jobs/${jobId}`);
