@@ -1,0 +1,182 @@
+{
+ "measured": "2026-12-13",
+ "branch": "feat/dino-complementarity",
+ "environment": {
+  "dino_gpu": "T4",
+  "recover_gpu": "L4",
+  "provider": "modal",
+  "dino_model": "IDEA-Research/grounding-dino-tiny (Apache-2.0), boxes collected score>=0.10, one prompt with all GT concepts",
+  "sam3": "cached threshold-0.1 collection from feat/clef-verification (1796 detections); recovery via official processor geometric box prompt, best mask by box IoU, accept score>=0.5",
+  "modal_runs": [
+   "https://modal.com/apps/santleme/main/ap-yH6WqTwa2neM9gc7iHs1l8",
+   "https://modal.com/apps/santleme/main/ap-oJK6Xv2AzvGR8QXNYs2FCx"
+  ]
+ },
+ "methodology": "benchmarks/dino.py docstring: pre-declared operating points (confirm DINO>=0.25 box-IoU>=0.5; recover DINO>=0.35 with no SAM3>=0.1 explaining box); same 50 COCO val2017 seed-42 images, GT prompts; review minutes delete FP 5s / add FN 30s. Note FP total 133 (397 predictions >=0.5 in the 0.1 collection vs 396 in original 0.5 run).",
+ "cost_usd_estimate": 0.03,
+ "cost_basis": "Estimate: DINO T4 ~81 billed s (8.4 load + 42.5 inference incl. image download + 30 scaledown) at USD 0.59/GPU-h ~= USD 0.013; recovery L4 ~57 billed s (23.3 load + 3.9 segmentation + 30 scaledown) at USD 0.000206/s ~= USD 0.012.",
+ "sample": {
+  "dataset": "COCO val2017",
+  "images": 50,
+  "seed": 42,
+  "instances_gt": 342,
+  "dino_boxes_ge_0.1": 1678
+ },
+ "premises": {
+  "delete_fp_seconds": 5,
+  "add_fn_seconds": 30,
+  "confirm_dino_score": 0.25,
+  "confirm_box_iou": 0.5,
+  "recover_dino_score": 0.35,
+  "recover_sam3_score": 0.5
+ },
+ "arms": {
+  "sam3_alone_0.5": {
+   "tp": 264,
+   "fp": 133,
+   "fn": 78,
+   "precision": 0.665,
+   "recall": 0.7719,
+   "f1": 0.7145,
+   "mean_iou_matched": 0.8235,
+   "review_minutes_per_50_images": 50.1
+  },
+  "sam3_alone_0.4": {
+   "tp": 276,
+   "fp": 187,
+   "fn": 66,
+   "precision": 0.5961,
+   "recall": 0.807,
+   "f1": 0.6857,
+   "mean_iou_matched": 0.8234,
+   "review_minutes_per_50_images": 48.6
+  },
+  "confirmation_0.5": {
+   "tp": 242,
+   "fp": 101,
+   "fn": 100,
+   "precision": 0.7055,
+   "recall": 0.7076,
+   "f1": 0.7066,
+   "mean_iou_matched": 0.8264,
+   "review_minutes_per_50_images": 58.4
+  },
+  "confirmation_0.4": {
+   "tp": 246,
+   "fp": 125,
+   "fn": 96,
+   "precision": 0.6631,
+   "recall": 0.7193,
+   "f1": 0.69,
+   "mean_iou_matched": 0.8268,
+   "review_minutes_per_50_images": 58.4
+  },
+  "recovery_0.5": {
+   "tp": 267,
+   "fp": 147,
+   "fn": 75,
+   "precision": 0.6449,
+   "recall": 0.7807,
+   "f1": 0.7063,
+   "mean_iou_matched": 0.8227,
+   "review_minutes_per_50_images": 49.8
+  },
+  "both_0.5": {
+   "tp": 245,
+   "fp": 115,
+   "fn": 97,
+   "precision": 0.6806,
+   "recall": 0.7164,
+   "f1": 0.698,
+   "mean_iou_matched": 0.8255,
+   "review_minutes_per_50_images": 58.1
+  },
+  "both_0.4": {
+   "tp": 249,
+   "fp": 139,
+   "fn": 93,
+   "precision": 0.6418,
+   "recall": 0.7281,
+   "f1": 0.6822,
+   "mean_iou_matched": 0.8259,
+   "review_minutes_per_50_images": 58.1
+  }
+ },
+ "prediction_cells_sam3_0.5": {
+  "tp_confirmed": 242,
+  "tp_unconfirmed": 22,
+  "fp_confirmed": 101,
+  "fp_unconfirmed": 32
+ },
+ "confirmation_at_operating_point": {
+  "fp_flagged": 32,
+  "fp_total": 133,
+  "fp_rejection_rate": 0.2406,
+  "tp_retained": 242,
+  "tp_total": 264,
+  "tp_retention_rate": 0.9167
+ },
+ "gt_cells": {
+  "both": 239,
+  "sam3_only": 25,
+  "dino_only": 30,
+  "neither": 48
+ },
+ "fn_at_sam3_0.5": {
+  "total": 78,
+  "with_dino_box": 30
+ },
+ "recovery_candidates": {
+  "candidates": 17,
+  "box_matches_unmatched_gt": 3,
+  "box_matches_matched_gt": 0,
+  "box_matches_no_gt": 14
+ },
+ "wrong_mask": {
+  "near_miss_fp": 36,
+  "near_miss_dino_box_correct": 19
+ },
+ "dino_new_errors": {
+  "boxes_ge_0.35": 369,
+  "boxes_no_gt": 120
+ },
+ "confirmation_sensitivity": {
+  "dino>=0.15,iou>=0.3": {
+   "fp_rejection_rate": 0.0827,
+   "tp_retention_rate": 0.9508
+  },
+  "dino>=0.15,iou>=0.5": {
+   "fp_rejection_rate": 0.1128,
+   "tp_retention_rate": 0.9432
+  },
+  "dino>=0.25,iou>=0.3": {
+   "fp_rejection_rate": 0.1729,
+   "tp_retention_rate": 0.928
+  },
+  "dino>=0.25,iou>=0.5": {
+   "fp_rejection_rate": 0.2406,
+   "tp_retention_rate": 0.9167
+  },
+  "dino>=0.35,iou>=0.3": {
+   "fp_rejection_rate": 0.3233,
+   "tp_retention_rate": 0.8788
+  },
+  "dino>=0.35,iou>=0.5": {
+   "fp_rejection_rate": 0.406,
+   "tp_retention_rate": 0.8674
+  },
+  "dino>=0.45,iou>=0.3": {
+   "fp_rejection_rate": 0.5789,
+   "tp_retention_rate": 0.7576
+  },
+  "dino>=0.45,iou>=0.5": {
+   "fp_rejection_rate": 0.6241,
+   "tp_retention_rate": 0.7424
+  }
+ },
+ "exploratory_post_hoc": {
+  "note": "Not pre-declared, same sample, hypothesis only: promoting weak SAM3 detections (0.35-0.5) confirmed by DINO>=0.35 gives review 48.9 min, still worse than SAM3 alone at 0.4 (48.6). 14 of 30 FN with a DINO box already have a weak SAM3 mask matching GT.",
+  "best_promotion_review_minutes": 48.9
+ },
+ "verdict": "Negative: pre-declared success criteria not met. Confirmation rejects 24.1% of FP at 91.7% TP retention (criteria >=50% at >=95%); recovery adds 3 TP and 14 FP (3/78 FN, criteria >=26). No arm beats SAM 3 alone at 0.4 on review minutes (48.6). DINO Tiny evidence is too weak/correlated at this operating point: it confirms most FP and 120 of its 369 boxes >=0.35 match no GT."
+}
