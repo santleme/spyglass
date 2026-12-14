@@ -12,7 +12,7 @@ Methodology (declared before running, 2026-12-13):
 - Same 50 COCO val2017 images, seed 42, GT category prompts as quality.py.
   SAM 3 predictions are the cached threshold-0.1 collection (1796
   detections); DINO runs once per image with all concepts in one prompt,
-  boxes collected at score >= 0.10 so operating points re-score offline.
+  boxes collected at score > 0.10 so operating points re-score offline.
 - Review-minutes proxy premises (from verify.py): delete FP 5 s, add
   missed instance 30 s. Greedy mask-IoU>=0.5 matching within category.
 - Confirmation operating point: a SAM 3 detection is confirmed if a DINO
@@ -20,12 +20,12 @@ Methodology (declared before running, 2026-12-13):
   SAM 3 box. Confirmation arm keeps only confirmed detections at SAM 3
   base thresholds 0.5 and 0.4.
 - Recovery operating point: a DINO box with score >= 0.35 and no SAM 3
-  detection (score >= 0.1, same concept, box-IoU >= 0.5) is a recovery
+  detection (score > 0.1, same concept, box-IoU >= 0.5) is a recovery
   candidate. It is sent back to SAM 3 as a geometric (box) prompt; of the
   returned masks we keep the one whose box has max IoU with the DINO box,
-  accepted only if its SAM 3 score >= 0.5. Recovery arm = SAM 3 >= 0.5
+  accepted only if its SAM 3 score >= 0.5. Recovery arm = SAM 3 > 0.5
   plus accepted recovered masks; both arm = confirmation + recovery.
-- Four cells at GT level (SAM 3 >= 0.5 matched x DINO box >= 0.25 with
+- Four cells at GT level (SAM 3 > 0.5 matched x DINO box >= 0.25 with
   box-IoU >= 0.5 against the GT box), prediction level (TP/FP x
   confirmed), wrong-mask potential (SAM 3 FP whose mask IoU vs a GT is in
   [0.1, 0.5) while a DINO box matches that GT's box), and DINO's own new
@@ -34,6 +34,13 @@ Methodology (declared before running, 2026-12-13):
   rejects >= 50% of FP at >= 95% TP retention, or recovery recovers
   >= 1/3 of the 78 FN at SAM 3 0.5, without the combined arm losing on
   review minutes against SAM 3 alone at 0.4.
+
+SAM 3 threshold arms use the processor's strict > rule (see verify.py);
+the recorded 2026-12-13 run used >=, differing only at exact equality.
+DINO concept assignment and the wrong-mask indicator were also fixed after
+recording (2026-12-14, not re-run): boxes are now assigned to the concept
+whose prompt tokens scored highest, not the first concept in a mixed
+label, and wrong-mask potential checks every near-miss GT, not the first.
 
 Usage:
     # collect DINO boxes (Modal, from engine/):
@@ -50,7 +57,7 @@ import sys
 import numpy as np
 
 from quality import decode_rle, gt_mask, load_gt
-from verify import DELETE_FP_SECONDS, ADD_FN_SECONDS, match_image
+from verify import DELETE_FP_SECONDS, ADD_FN_SECONDS, match_image, passes
 
 CONFIRM_DINO_SCORE = 0.25
 CONFIRM_BOX_IOU = 0.5
@@ -100,13 +107,13 @@ def confirmed(record, dino_boxes, score=CONFIRM_DINO_SCORE, iou=CONFIRM_BOX_IOU)
 
 
 def recovery_candidates(prepared, score=RECOVER_DINO_SCORE):
-    """DINO boxes with no SAM 3 detection (>= 0.1) explaining them."""
+    """DINO boxes with no SAM 3 detection (> 0.1) explaining them."""
     out = []
     for image in prepared:
         for idx, b in enumerate(image["dino"]):
             if b["score"] < score:
                 continue
-            explained = any(r["concept"] == b["concept"] and r["score"] >= 0.1
+            explained = any(r["concept"] == b["concept"] and passes(r["score"], 0.1)
                             and box_iou(r["box"], b["box"]) >= CONFIRM_BOX_IOU
                             for r in image["records"])
             if not explained:
@@ -137,6 +144,28 @@ def metrics(per_image):
                 round((fp * DELETE_FP_SECONDS + fn * ADD_FN_SECONDS) / 60, 1)}
 
 
+def wrong_mask_potential(record, gt, dino_boxes):
+    """(near_miss, dino_box_correct) for one SAM 3 false positive.
+
+    Near-miss: mask IoU in [0.1, 0.5) against some same-concept GT.
+    Correct: at least one of those same GTs has a DINO box matching its
+    box. Every near-miss GT is checked, so annotation order cannot
+    change the indicator."""
+    near = []
+    for g in gt:
+        if g["concept"] != record["concept"]:
+            continue
+        union = np.logical_or(g["mask"], record["mask"]).sum()
+        miou = np.logical_and(g["mask"], record["mask"]).sum() / union if union else 0
+        if 0.1 <= miou < 0.5:
+            near.append(g)
+    correct = any(b["concept"] == g["concept"]
+                  and b["score"] >= CONFIRM_DINO_SCORE
+                  and box_iou(b["box"], g["box"]) >= CONFIRM_BOX_IOU
+                  for g in near for b in dino_boxes)
+    return bool(near), correct
+
+
 def evaluate_all(gt_path, sample_path, pred_path, dino_path, recovered_path=None):
     prepared = prepare(gt_path, sample_path, pred_path, dino_path)
     recovered = {}
@@ -146,7 +175,7 @@ def evaluate_all(gt_path, sample_path, pred_path, dino_path, recovered_path=None
 
     def sam_preds(image, base, confirm=False):
         return [(r["concept"], r["mask"]) for r in image["records"]
-                if r["score"] >= base
+                if passes(r["score"], base)
                 and (not confirm or confirmed(r, image["dino"]))]
 
     def recovered_preds(image):
@@ -170,7 +199,7 @@ def evaluate_all(gt_path, sample_path, pred_path, dino_path, recovered_path=None
                                + (recovered_preds(img) if recover else []))
                               for img in prepared])
 
-    # Prediction-level cells at SAM 3 >= 0.5: TP/FP x confirmed.
+    # Prediction-level cells at SAM 3 > 0.5: TP/FP x confirmed.
     pred_cells = {"tp_confirmed": 0, "tp_unconfirmed": 0,
                   "fp_confirmed": 0, "fp_unconfirmed": 0}
     # GT-level cells: SAM 3 matched x DINO box matches GT box.
@@ -179,7 +208,7 @@ def evaluate_all(gt_path, sample_path, pred_path, dino_path, recovered_path=None
     dino_new_errors = {"boxes_ge_0.35": 0, "boxes_no_gt": 0}
     fn_total = fn_dino_box = 0
     for img in prepared:
-        kept = [r for r in img["records"] if r["score"] >= 0.5]
+        kept = [r for r in img["records"] if passes(r["score"], 0.5)]
         used_p, used_g, _ = match_image(
             [(g["concept"], g["mask"]) for g in img["gt"]],
             [(r["concept"], r["mask"]) for r in kept])
@@ -188,19 +217,9 @@ def evaluate_all(gt_path, sample_path, pred_path, dino_path, recovered_path=None
                    ("_confirmed" if confirmed(r, img["dino"]) else "_unconfirmed")
             pred_cells[cell] += 1
             if idx not in used_p:  # near-miss? mask IoU in [0.1, 0.5) vs a GT
-                for g in img["gt"]:
-                    if g["concept"] != r["concept"]:
-                        continue
-                    union = np.logical_or(g["mask"], r["mask"]).sum()
-                    miou = np.logical_and(g["mask"], r["mask"]).sum() / union if union else 0
-                    if 0.1 <= miou < 0.5:
-                        wrong_mask["near_miss_fp"] += 1
-                        if any(b["concept"] == g["concept"]
-                               and b["score"] >= CONFIRM_DINO_SCORE
-                               and box_iou(b["box"], g["box"]) >= CONFIRM_BOX_IOU
-                               for b in img["dino"]):
-                            wrong_mask["near_miss_dino_box_correct"] += 1
-                        break
+                near, correct = wrong_mask_potential(r, img["gt"], img["dino"])
+                wrong_mask["near_miss_fp"] += near
+                wrong_mask["near_miss_dino_box_correct"] += correct
         for gi, g in enumerate(img["gt"]):
             dino_hit = any(b["concept"] == g["concept"]
                            and b["score"] >= CONFIRM_DINO_SCORE
@@ -227,7 +246,7 @@ def evaluate_all(gt_path, sample_path, pred_path, dino_path, recovered_path=None
     by_id = {img["id"]: img for img in prepared}
     for cand in candidates:
         img = by_id[cand["image_id"]]
-        kept = [r for r in img["records"] if r["score"] >= 0.5]
+        kept = [r for r in img["records"] if passes(r["score"], 0.5)]
         _, used_g, _ = match_image(
             [(g["concept"], g["mask"]) for g in img["gt"]],
             [(r["concept"], r["mask"]) for r in kept])
@@ -246,7 +265,7 @@ def evaluate_all(gt_path, sample_path, pred_path, dino_path, recovered_path=None
         for iou in (0.3, 0.5):
             tp = fp = tp_kept = fp_flagged = 0
             for img in prepared:
-                kept = [r for r in img["records"] if r["score"] >= 0.5]
+                kept = [r for r in img["records"] if passes(r["score"], 0.5)]
                 used_p, _, _ = match_image(
                     [(g["concept"], g["mask"]) for g in img["gt"]],
                     [(r["concept"], r["mask"]) for r in kept])

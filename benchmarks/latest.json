@@ -116,6 +116,36 @@
    },
    "caveats": "Small sample (50 images); prompts are GT categories, so this measures labeling given correct concepts, not end-to-end auto. Discovery concept P/R in result file; exact-string vs COCO categories understates it."
   },
+  "annotate_quality_verification": {
+   "measured": "2026-12-13",
+   "source": "results/2026-12-13-clef-verification.json",
+   "workload": "COCO val2017 sample, 50 images seed 42, GT prompts, collection threshold 0.1, Clef-2 verifies score<0.8",
+   "metrics": {
+    "sam3_alone_best_review_minutes_per_50_images": 48.6,
+    "sam3_alone_best_review_threshold": 0.4,
+    "sam3_alone_best_f1": 0.7359,
+    "sam3_alone_best_f1_threshold": 0.65,
+    "clef_presence_fp_rejection_rate": 0.2319,
+    "clef_mask_fp_rejection_rate": 0.2595,
+    "clef_tp_retention_rate": 0.9549
+   },
+   "caveats": "Negative result: Clef-2 crop verification (presence or mask-overlay) does not beat SAM 3 alone at its best threshold on review minutes or F1 at the pre-declared operating point. Do not claim verification gains from this design. Code fixes after recording (2026-12-14, not re-run): offline arms now use the processor's strict > threshold on unrounded scores (was >= on 4-decimal scores; exact-equality cases only), and Clef crops near image borders now shift inside to keep the 96 px minimum (border candidates originally got clipped, smaller crops)."
+  },
+  "annotate_quality_dino": {
+   "measured": "2026-12-13",
+   "source": "results/2026-12-13-dino-complementarity.json",
+   "workload": "COCO val2017 sample, 50 images seed 42, GT prompts, SAM3 cached 0.1 collection + Grounding DINO Tiny boxes",
+   "metrics": {
+    "confirmation_fp_rejection_rate": 0.2406,
+    "confirmation_tp_retention_rate": 0.9167,
+    "fn_with_dino_box": "30/78",
+    "recovery_tp_added": 3,
+    "recovery_fp_added": 14,
+    "best_arm_review_minutes_per_50_images": 49.8,
+    "sam3_alone_0.4_review_minutes": 48.6
+   },
+   "caveats": "Negative result: DINO Tiny confirmation/recovery does not beat SAM 3 alone at its best-review threshold on this sample. Do not claim DINO fusion gains from this design. Code fixes after recording (2026-12-14, not re-run): DINO boxes from mixed labels were attributed to the first concept in the list with the winning concept's score (now assigned by per-concept token score), wrong-mask potential checked only the first near-miss GT (now all), and SAM 3 arms used >= threshold (now strict >). Confirmation/recovery numbers may shift on a re-run; the recorded negative result stands as measured."
+  },
   "hero_day_cycle": {
    "measured": "2026-12-14",
    "code": "ae136fcb9eb0529f5a176fe49e384fe185421836",
@@ -256,36 +286,6 @@
    },
    "caveats": "Median of 3 runs, 8 s window each. mobile_390_emulated_cpu4x is emulation (390x844, touch, DPR 3, CPU throttled 4x), not a real device: none was available. Software rendering; not a GPU browser.",
    "source": "results/2026-12-14-invite-scene.json"
-  },
-  "annotate_quality_verification": {
-   "measured": "2026-12-13",
-   "source": "results/2026-12-13-clef-verification.json",
-   "workload": "COCO val2017 sample, 50 images seed 42, GT prompts, collection threshold 0.1, Clef-2 verifies score<0.8",
-   "metrics": {
-    "sam3_alone_best_review_minutes_per_50_images": 48.6,
-    "sam3_alone_best_review_threshold": 0.4,
-    "sam3_alone_best_f1": 0.7359,
-    "sam3_alone_best_f1_threshold": 0.65,
-    "clef_presence_fp_rejection_rate": 0.2319,
-    "clef_mask_fp_rejection_rate": 0.2595,
-    "clef_tp_retention_rate": 0.9549
-   },
-   "caveats": "Negative result: Clef-2 crop verification (presence or mask-overlay) does not beat SAM 3 alone at its best threshold on review minutes or F1 at the pre-declared operating point. Do not claim verification gains from this design."
-  },
-  "annotate_quality_dino": {
-   "measured": "2026-12-13",
-   "source": "results/2026-12-13-dino-complementarity.json",
-   "workload": "COCO val2017 sample, 50 images seed 42, GT prompts, SAM3 cached 0.1 collection + Grounding DINO Tiny boxes",
-   "metrics": {
-    "confirmation_fp_rejection_rate": 0.2406,
-    "confirmation_tp_retention_rate": 0.9167,
-    "fn_with_dino_box": "30/78",
-    "recovery_tp_added": 3,
-    "recovery_fp_added": 14,
-    "best_arm_review_minutes_per_50_images": 49.8,
-    "sam3_alone_0.4_review_minutes": 48.6
-   },
-   "caveats": "Negative result: DINO Tiny confirmation/recovery does not beat SAM 3 alone at its best-review threshold on this sample. Do not claim DINO fusion gains from this design."
   }
  },
  "updated": "2026-12-14"

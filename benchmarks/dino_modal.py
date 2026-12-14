@@ -5,7 +5,7 @@ Run from engine/ on a machine with Modal auth:
     modal run ../benchmarks/dino_modal.py --sample /tmp/quality-sample.json --out /tmp/dino.json
     modal run ../benchmarks/dino_modal.py --recover /tmp/candidates.json --out /tmp/recovered.json
 
-DINO boxes are collected at score >= 0.10 (operating points re-score
+DINO boxes are collected at score > 0.10 (operating points re-score
 offline in dino.py). Recovery sends each candidate box back to SAM 3 as a
 geometric prompt and returns every mask it produces; dino.py picks the
 best by box IoU and applies the acceptance threshold. Costs money
@@ -29,6 +29,33 @@ app = modal.App("spyglass-dino-benchmark")
 
 DINO_REPO = "IDEA-Research/grounding-dino-tiny"
 COLLECT_SCORE = 0.10
+
+
+def assign_concept(token_scores, offsets, prompt, concepts):
+    """(concept, score) for one DINO query, from per-token scores.
+
+    The stock post-processing scores a box by its best token overall and
+    builds the label from every token above threshold, so a mixed label
+    ("person pizza") carries the winning concept's score but substring
+    matching attributes it to the first concept in the list. Instead,
+    each concept is scored by the best token inside its own span of the
+    prompt, and the box goes to the highest-scoring concept with that
+    concept's score. offsets are the tokenizer's char spans per token;
+    special/pad tokens have span (0, 0) and never match."""
+    best = None
+    start = 0
+    for concept in concepts:
+        text = concept.lower()
+        lo = prompt.find(text, start)
+        if lo < 0:
+            raise ValueError(f"concept {concept!r} not in prompt {prompt!r}")
+        hi = lo + len(text)
+        start = hi
+        scores = [score for score, (a, b) in zip(token_scores, offsets)
+                  if a < hi and b > lo]
+        if scores and (best is None or max(scores) > best[1]):
+            best = (concept, max(scores))
+    return best
 
 
 @app.cls(gpu="T4", cpu=4, image=discover_image,
@@ -65,29 +92,30 @@ class Dino:
                                     return_tensors="pt").to("cuda")
             with self.torch.inference_mode():
                 outputs = self.model(**inputs)
-            post = self.processor.post_process_grounded_object_detection
-            try:
-                results = post(outputs, inputs.input_ids,
-                               box_threshold=COLLECT_SCORE,
-                               text_threshold=COLLECT_SCORE,
-                               target_sizes=[image.size[::-1]])[0]
-            except TypeError:  # older transformers: threshold= instead
-                results = post(outputs, inputs.input_ids,
-                               threshold=COLLECT_SCORE,
-                               text_threshold=COLLECT_SCORE,
-                               target_sizes=[image.size[::-1]])[0]
+            # Own post-processing: the stock one scores a box by its best
+            # token overall and labels it with every token above threshold,
+            # which misattributes mixed-label boxes (see assign_concept).
+            token_scores = outputs.logits[0].sigmoid().float().cpu().tolist()
+            offsets = self.processor.tokenizer(
+                prompt, return_offsets_mapping=True, padding="max_length",
+                max_length=len(token_scores[0]))["offset_mapping"]
+            if len(offsets) != len(token_scores[0]):
+                raise ValueError("tokenizer offsets do not align with logits")
+            w, h = image.size
             boxes = []
-            for score, label, box in zip(results["scores"], results["labels"],
-                                         results["boxes"]):
-                label = str(label).strip().lower()
-                concept = next((c for c in item["concepts"]
-                                if c.lower() == label or c.lower() in label
-                                or label in c.lower()), None)
-                if concept is None:
+            for scores, (cx, cy, bw, bh) in zip(
+                    token_scores, outputs.pred_boxes[0].float().cpu().tolist()):
+                assigned = assign_concept(scores, offsets, prompt,
+                                          item["concepts"])
+                if assigned is None or assigned[1] <= COLLECT_SCORE:
                     continue
-                boxes.append({"concept": concept, "label": label,
+                concept, score = assigned
+                box = [max(0.0, (cx - bw / 2) * w), max(0.0, (cy - bh / 2) * h),
+                       min(float(w), (cx + bw / 2) * w),
+                       min(float(h), (cy + bh / 2) * h)]
+                boxes.append({"concept": concept, "label": concept.lower(),
                               "score": round(float(score), 4),
-                              "box": [round(float(v), 2) for v in box.tolist()]})
+                              "box": [round(v, 2) for v in box]})
             out.append({"id": item["id"],
                         "seconds": round(time.monotonic() - started, 3),
                         "boxes": boxes})
