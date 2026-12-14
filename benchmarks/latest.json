@@ -105,6 +105,21 @@
     "clef_tp_retention_rate": 0.9549
    },
    "caveats": "Negative result: Clef-2 crop verification (presence or mask-overlay) does not beat SAM 3 alone at its best threshold on review minutes or F1 at the pre-declared operating point. Do not claim verification gains from this design."
+  },
+  "annotate_quality_dino": {
+   "measured": "2026-12-13",
+   "source": "results/2026-12-13-dino-complementarity.json",
+   "workload": "COCO val2017 sample, 50 images seed 42, GT prompts, SAM3 cached 0.1 collection + Grounding DINO Tiny boxes",
+   "metrics": {
+    "confirmation_fp_rejection_rate": 0.2406,
+    "confirmation_tp_retention_rate": 0.9167,
+    "fn_with_dino_box": "30/78",
+    "recovery_tp_added": 3,
+    "recovery_fp_added": 14,
+    "best_arm_review_minutes_per_50_images": 49.8,
+    "sam3_alone_0.4_review_minutes": 48.6
+   },
+   "caveats": "Negative result: DINO Tiny confirmation/recovery does not beat SAM 3 alone at its best-review threshold on this sample. Do not claim DINO fusion gains from this design."
   }
  },
  "updated": "2026-12-13"
