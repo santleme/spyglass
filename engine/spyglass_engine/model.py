@@ -102,8 +102,12 @@ class Sam3:
             self._language.popitem(last=False)
         return cached
 
-    def __call__(self, image, concepts):
-        """The image embedding is computed once and reused for every concept."""
+    def __call__(self, image, concepts, score_digits=4):
+        # score_digits=None exports the unrounded score: benchmarks re-score
+        # operating points offline and must reproduce the strict
+        # probs > threshold keep rule exactly, which 4-decimal rounding
+        # breaks for detections landing on a threshold.
+        # The image embedding is computed once and reused for every concept.
         import torch
         from sam3.model import box_ops
         from sam3.model.data_misc import interpolate
@@ -134,7 +138,10 @@ class Sam3:
                 masks = interpolate(output["pred_masks"][keep].unsqueeze(1), (height, width),
                                     mode="bilinear", align_corners=False).sigmoid() > 0.5
                 for box, score, mask in zip(boxes, probs[keep], masks):
-                    detections.append({"class_id": class_id, "score": round(float(score.float()), 4),
+                    value = float(score.float())
+                    detections.append({"class_id": class_id,
+                                       "score": round(value, score_digits)
+                                       if score_digits is not None else value,
                                        "box": [round(float(v), 2) for v in box.float()],
                                        "mask": mask[0].cpu().numpy()})
         return detections

@@ -8,8 +8,11 @@ minutes (the product metric)?
 Methodology (declared before running, 2026-12-13):
 - Same 50 COCO val2017 images, seed 42, GT category prompts as quality.py.
 - Predictions collected once at threshold 0.1 (quality_modal.py
-  --threshold 0.1 --skip-discover) so every operating point >= 0.1 can be
-  re-scored offline. Greedy IoU>=0.5 matching within category, as quality.py.
+  --threshold 0.1 --skip-discover) so every operating point above 0.1 can
+  be re-scored offline. The SAM 3 processor keeps score > threshold
+  (strict), so offline arms use the same strict comparison on unrounded
+  scores; the recorded 2026-12-13 run used >= on 4-decimal scores, which
+  differs only for detections scoring exactly at a threshold. Greedy IoU>=0.5 matching within category, as quality.py.
 - Review-minutes proxy, premises from the study: deleting a false positive
   costs 5 s, adding a missed instance costs 30 s. Near-miss correction is
   not priced (unmeasured); FP/FN counts are reported so anyone can re-price.
@@ -118,11 +121,19 @@ def evaluate(prepared, keep):
             "review_minutes_per_50_images": round(review_minutes, 1)}
 
 
+def passes(score, threshold):
+    """SAM 3's own keep rule: the processor compares out_probs > threshold
+    (strict), so a detection scoring exactly at the threshold is dropped
+    in direct inference and must be dropped offline too."""
+    return score > threshold
+
+
 def sweep(prepared):
     rows = []
     for t in [0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.6,
               0.65, 0.7, 0.75, 0.8, 0.85, 0.9]:
-        rows.append({"threshold": t, **evaluate(prepared, lambda r, t=t: r["score"] >= t)})
+        rows.append({"threshold": t,
+                     **evaluate(prepared, lambda r, t=t: passes(r["score"], t))})
     return rows
 
 
@@ -140,18 +151,21 @@ def clef_credentials():
 
 
 def crop_box(image_size, box):
-    """Predicted box + 25% margin, at least 96 px per side, clamped."""
+    """Predicted box + 25% margin, at least 96 px per side where the image
+    allows it. Near a border the window shifts back inside instead of
+    being clipped, so a small box at the edge still gets a 96 px crop."""
     w, h = image_size
     x0, y0, x1, y1 = box
     mx, my = 0.25 * (x1 - x0), 0.25 * (y1 - y0)
-    x0, y0, x1, y1 = x0 - mx, y0 - my, x1 + mx, y1 + my
-    if x1 - x0 < 96:
-        c = (x0 + x1) / 2
-        x0, x1 = c - 48, c + 48
-    if y1 - y0 < 96:
-        c = (y0 + y1) / 2
-        y0, y1 = c - 48, c + 48
-    return (max(0, int(x0)), max(0, int(y0)), min(w, int(x1)), min(h, int(y1)))
+
+    def fit(lo, hi, limit):
+        size = min(max(hi - lo, 96), limit)
+        start = min(max((lo + hi) / 2 - size / 2, 0), limit - size)
+        return int(round(start)), int(round(start + size))
+
+    left, right = fit(x0 - mx, x1 + mx, w)
+    top, bottom = fit(y0 - my, y1 + my, h)
+    return (left, top, right, bottom)
 
 
 def crop_jpeg(image, box):
@@ -272,14 +286,14 @@ def evaluate_all(gt_path, sample_path, pred_path, verdicts_path):
     best_f1 = max(rows, key=lambda r: r["f1"])
     best_review = min(rows, key=lambda r: r["review_minutes_per_50_images"])
     arms = {
-        "sam3_alone_0.5": evaluate(prepared, lambda r: r["score"] >= 0.5),
+        "sam3_alone_0.5": evaluate(prepared, lambda r: passes(r["score"], 0.5)),
         "sam3_alone_best_f1": best_f1,
         "sam3_alone_best_review": best_review,
     }
     for base in (0.1, 0.3, 0.5):
         arms[f"verified_base_{base}"] = evaluate(
             prepared,
-            lambda r, base=base: r["score"] >= base and (
+            lambda r, base=base: passes(r["score"], base) and (
                 r["score"] >= WEAK_BELOW
                 or (verdicts.get(r["key"]) or 0) >= CLEF_OPERATING_POINT))
     # Verdict-threshold sensitivity at base 0.1.

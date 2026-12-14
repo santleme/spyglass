@@ -45,8 +45,9 @@ class Annotate:
 
         from spyglass_engine.export import rle
 
-        # Collection threshold only: raw scores are kept so any operating
-        # point >= threshold can be re-scored offline (see verify.py).
+        # Collection threshold only: unrounded scores are kept so any
+        # operating point above threshold can be re-scored offline with
+        # the processor's strict > rule (see verify.py).
         self.model.processor.confidence_threshold = threshold
         info = {**self.model.info, "score_threshold": threshold}
         out = []
@@ -54,7 +55,7 @@ class Annotate:
             started = time.monotonic()
             data = urllib.request.urlopen(item["url"], timeout=60).read()
             image = Image.open(io.BytesIO(data)).convert("RGB")
-            detections = self.model(image, item["concepts"])
+            detections = self.model(image, item["concepts"], score_digits=None)
             out.append({
                 "id": item["id"],
                 "seconds": round(time.monotonic() - started, 3),
