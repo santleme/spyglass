@@ -265,6 +265,21 @@ test("the join page is one onboard-your-agent pill that copies the prompt", asyn
   }
 });
 
+test("the invite page is night-only: the shore is drawn by its own script after the onboarding script", async () => {
+  const response = await fetch(API + "/join");
+  const page = await response.text();
+  assert.match(response.headers.get("content-security-policy"), /default-src 'none'/);
+  const scripts = [...page.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+  assert.equal(scripts.length, 2, "onboarding script, then the shore");
+  assert.match(scripts[0], /navigator\.clipboard/, "the first script stays the onboarding one");
+  assert.doesNotMatch(scripts[1], /location|\bhash\b|clipboard|inv_/, "the shore script never sees the invite");
+  assert.match(page, /<canvas id="scene" aria-hidden="true"><\/canvas>/);
+  assert.match(page, /<svg class="lock"/);
+  assert.match(page, /This link is yours; do not share it\./);
+  assert.match(page, /Onboard your agent/);
+  assert.doesNotMatch(page, /border-radius:999px/, "the button is not a capsule");
+});
+
 test("cancelling a queued job is charged: the GPU was already called", async () => {
   const { token } = await account("queued", 3);
   const { data: job } = await create(token, "q");

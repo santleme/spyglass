@@ -1,0 +1,24 @@
+{
+  "benchmark": "lighthouse_scene",
+  "date": "2026-12-13",
+  "environment": {
+    "provider": "local",
+    "gpu": null,
+    "cpu": 12,
+    "browser": "Chrome Headless Shell 160, software rendering, WSL2"
+  },
+  "workload": "landing final section on screen, next dev, 8 s window",
+  "metrics": {
+    "desktop_1440": {
+      "fps": 59.8,
+      "main_thread_busy_percent": 29.1
+    },
+    "mobile_390": {
+      "fps": 60.1,
+      "main_thread_busy_percent": 9.8
+    }
+  },
+  "repetitions": 1,
+  "notes": "One run each. Headless software rendering on a 12 core desktop; not a phone or a GPU browser.",
+  "source": "feat/docs-and-violet-theme, uncommitted changes on fdbe424"
+}

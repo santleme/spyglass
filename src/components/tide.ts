@@ -24,7 +24,7 @@ function reach(x: number, t: number) {
 }
 
 /** Bottom edge of the hero: the sea laps over the next section, leaving foam that dissolves as it drains. */
-export function shoreline(ctx: CanvasRenderingContext2D, w: number, h: number, seconds: number) {
+export function shoreline(ctx: CanvasRenderingContext2D, w: number, h: number, seconds: number, foam = { lip: WHITE, near: PIECE, far: MIST }) {
   const rest = h - 20;
   const snap = (v: number) => Math.min(h, Math.round(v / CELL) * CELL);
   const fill = (color: string, alpha: number, x: number, y: number, height: number) => {
@@ -41,8 +41,8 @@ export function shoreline(ctx: CanvasRenderingContext2D, w: number, h: number, s
 
     fill(SHORE, 1, x, edge, h - edge);
     // Thin water over the shore gets paler towards the edge.
-    fill(MIST, 0.14, x, edge - CELL * 5, CELL * 5);
-    fill(MIST, 0.22, x, edge - CELL * 2, CELL * 2);
+    fill(foam.far, 0.14, x, edge - CELL * 5, CELL * 5);
+    fill(foam.far, 0.22, x, edge - CELL * 2, CELL * 2);
 
     // Foam left behind: it stays where the edge was, and each speck fades out at its own age.
     for (let k = 6; k >= 1; k--) {
@@ -50,13 +50,13 @@ export function shoreline(ctx: CanvasRenderingContext2D, w: number, h: number, s
       if (past <= edge) continue;
       const speck = noise(column * 7.3 + (past / CELL) * 41.9);
       const life = 1 - k / 7;
-      if (speck < life * 0.75) fill(k < 3 ? PIECE : MIST, life * 0.7, x, past - CELL, CELL);
+      if (speck < life * 0.75) fill(k < 3 ? foam.near : foam.far, life * 0.7, x, past - CELL, CELL);
     }
 
     // The leading lip, and a broken second line just behind it.
-    fill(WHITE, 0.6 + advance * 0.4, x, edge - CELL, CELL);
-    if (drift(column * 0.21, seconds * 0.7) + advance * 0.5 > 0.08) fill(PIECE, 0.65, x, edge - CELL * 2, CELL);
-    if (drift(column * 0.13 + 40, seconds * 0.5) + advance * 0.35 > 0.2) fill(MIST, 0.45, x, edge - CELL * 4, CELL);
+    fill(foam.lip, 0.6 + advance * 0.4, x, edge - CELL, CELL);
+    if (drift(column * 0.21, seconds * 0.7) + advance * 0.5 > 0.08) fill(foam.near, 0.65, x, edge - CELL * 2, CELL);
+    if (drift(column * 0.13 + 40, seconds * 0.5) + advance * 0.35 > 0.2) fill(foam.far, 0.45, x, edge - CELL * 4, CELL);
   }
   ctx.globalAlpha = 1;
 }

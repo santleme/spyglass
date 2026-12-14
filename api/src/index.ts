@@ -1,6 +1,14 @@
 /** Spyglass API v1: auth, credits, jobs, temporary files. The GPU is only reached from here. */
 
 import { verifyConcepts } from "./verify.js";
+import favicon from "../../src/app/favicon.ico";
+import iconSvg from "../../src/app/icon.svg";
+import radii from "../../src/app/tokens.css";
+import logo from "./assets/spyglass-logo.svg";
+import antigravityIcon from "./assets/antigravity.svg";
+import claudeCodeIcon from "./assets/claude-code.svg";
+import codexIcon from "./assets/codex.svg";
+import shoreScene from "./generated/shore-scene";
 
 export interface Env {
   DB: D1Database;
@@ -291,37 +299,54 @@ async function adminPage(env: Env, notice = "") {
 
 const PACKAGE = "@spyglass-ai/cli";
 
-function html(content: string, status = 200) {
-  return new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Spyglass</title><style>body{font:17px system-ui;max-width:640px;margin:10vh auto;padding:0 24px}input,button{font:inherit;padding:12px;width:100%;box-sizing:border-box;margin-top:8px}button{background:#263fa9;color:#fff;border:0;cursor:pointer}article{border-top:1px solid #ddd;padding:12px 0;overflow-wrap:anywhere}pre{background:#111;color:#fff;padding:16px;white-space:pre-wrap;word-break:break-all;font-size:14px}</style><h1>Spyglass</h1>${content}`,
+// The same symbol and radius tokens as the site.
+const HEAD = `<title>spyglass</title><link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48"><link rel="icon" href="/icon.svg" type="image/svg+xml"><style>${radii}input{border-radius:var(--radius-field)}button{border-radius:var(--radius-button)}pre{border-radius:var(--radius-code)}</style>`;
+
+function html(content: string, status = 200, heading = "<h1>Spyglass</h1>") {
+  return new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><style>body{font:17px system-ui;max-width:640px;margin:10vh auto;padding:0 24px}input,button{font:inherit;padding:12px;width:100%;box-sizing:border-box;margin-top:8px}button{background:#263fa9;color:#fff;border:0;cursor:pointer}article{border-top:1px solid #ddd;padding:12px 0;overflow-wrap:anywhere}pre{background:#111;color:#fff;padding:16px;white-space:pre-wrap;word-break:break-all;font-size:14px}</style>${HEAD}${heading}${content}`,
     { status, headers: { "content-type": "text/html; charset=utf-8", "referrer-policy": "no-referrer", "cache-control": "no-store",
-      "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'" } });
+      "content-security-policy": "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'" } });
 }
 
 const JOIN = `<style>
-:root{--bg:#FDFDFF;--text:#171545;--muted:#55547A;--line:#D7D6FA;--panel:#ECEBFF;--accent:#3F3DA1}
-@media(prefers-color-scheme:dark){:root{--bg:#1B1950;--text:#ECEBFF;--muted:#B8B6F5;--line:#3B389A;--panel:#29217E;--accent:#AFA6FC}}
-body{background:var(--bg);color:var(--text);max-width:680px;margin:14vh auto;padding:0 20px 64px;line-height:1.55;text-align:center}
-h1{font-size:40px;letter-spacing:-.02em;margin:0 0 6px}
-.lede{color:var(--muted);font-size:18px;margin:0 auto 44px;max-width:480px}
-.pill{display:inline-flex;align-items:center;gap:14px;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:999px;padding:14px 26px 14px 18px;font-size:18px;font-weight:600;cursor:pointer;width:auto;margin:0;transition:border-color .15s,transform .15s}
-.pill:hover{border-color:var(--accent);transform:translateY(-1px)}
+:root{--night:#1C194D;--text:#F5F4FF;--muted:#CBC9F9;--accent:#AFA6FC;--line:#3B389A;--panel:#35328F;--scene-h:clamp(220px,28vh,340px)}
+html,body{background:var(--night)}
+body{color:var(--text);max-width:none;margin:0;padding:0;line-height:1.55;text-align:center;min-height:100vh;min-height:100dvh;box-sizing:border-box}
+.stage{position:relative;z-index:1;min-height:100vh;min-height:100dvh;box-sizing:border-box;display:grid;place-items:center;padding:32px 24px calc(var(--scene-h) + 32px)}
+.content{width:min(100%,560px)}
+h1{margin:0 0 24px;line-height:0}
+.logo{width:min(260px,100%);height:auto;color:var(--text)}
+.lede{color:var(--text);font-size:20px;margin:0 auto 40px;max-width:480px;text-wrap:balance}
+.pill{display:inline-flex;align-items:center;gap:14px;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:var(--radius-button);padding:14px 26px 14px 18px;font-size:18px;font-weight:600;cursor:pointer;width:auto;margin:0;transition:background-color .15s,border-color .15s,transform .15s}
+.pill:hover{background:#413DA0;border-color:var(--accent);transform:translateY(-1px)}
 .pill:active{transform:translateY(0)}
+.pill:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 .icons{display:inline-flex}
-.icons span{width:34px;height:34px;border-radius:50%;background:var(--bg);border:1px solid var(--line);display:grid;place-items:center;margin-left:-9px}
+.icons span{width:40px;height:40px;border-radius:50%;background:var(--night);border:1px solid var(--line);display:grid;place-items:center;margin-left:-9px}
 .icons span:first-child{margin-left:0}
-.icons svg{width:18px;height:18px;fill:var(--accent)}
-.copyicon{width:20px;height:20px;fill:none;stroke:var(--muted);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
-.under{color:var(--muted);font-size:15px;margin:18px auto 0;max-width:440px}
-.note{color:var(--muted);font-size:13px;margin-top:56px}
-.bad{background:var(--panel);border-radius:12px;padding:16px;max-width:440px;margin:0 auto}
+.icons svg{width:20px;height:20px;fill:var(--accent)}
+.icons .claude-code{width:22px;height:22px}
+.icons .antigravity{width:19px;height:19px}
+.copyicon{width:20px;height:20px;fill:none;stroke:var(--text);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.under{color:var(--muted);font-size:15px;text-wrap:balance;margin:18px auto 0;max-width:440px}
+.note{display:flex;align-items:center;justify-content:center;gap:8px;color:var(--muted);font-size:14px;margin:48px 0 0}
+.lock{width:14px;height:14px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.bad{background:var(--panel);border-radius:var(--radius-card);padding:16px;max-width:440px;margin:0 auto}
+#scene{position:fixed;left:0;bottom:0;width:100%;height:var(--scene-h);z-index:0;pointer-events:none;display:block;image-rendering:pixelated}
+@media(max-width:420px){.pill{gap:8px;padding:12px 10px;font-size:15px}.icons span{width:36px;height:36px}.icons svg,.icons .claude-code{width:18px;height:18px}.icons .antigravity{width:17px;height:17px}}
+@media(max-width:600px),(max-height:700px){:root{--scene-h:clamp(190px,23vh,240px)}}
+@media(max-width:380px),(max-height:700px){.stage{padding-top:16px;padding-bottom:calc(var(--scene-h) + 16px)}.lede{margin-bottom:28px}.note{margin-top:24px}}
+@media(max-width:380px){.stage{padding-left:16px;padding-right:16px}.pill{gap:6px;padding:10px 8px;font-size:14px}.copyicon{width:16px;height:16px}}
 #fallback{margin:22px auto 0;max-width:560px;text-align:left}
 #fallback p{color:var(--muted);font-size:15px;margin:0 0 8px}
-#fallback textarea{width:100%;box-sizing:border-box;min-height:120px;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:12px;padding:14px;font:14px ui-monospace,monospace;resize:vertical}
+#fallback textarea{width:100%;box-sizing:border-box;min-height:120px;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:var(--radius-field);padding:14px;font:14px ui-monospace,monospace;resize:vertical}
 </style>
+<main class="stage"><div class="content">
+<h1 aria-label="Spyglass">${logo}</h1>
 <p class="lede">You are invited to the private beta. Turn any video into a labeled dataset.</p>
 <div id="onboard-wrap">
 <button class="pill" id="onboard" type="button" aria-label="Copy the agent onboarding prompt">
-<span class="icons"><span><svg viewBox="0 0 16 16"><path d="M8 1l1.8 5.2L15 8l-5.2 1.8L8 15l-1.8-5.2L1 8l5.2-1.8z"/></svg></span><span><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="2"/></svg></span><span><svg viewBox="0 0 16 16"><path d="M3 2l10 6-6 1.5L5 15z"/></svg></span></span>
+<span class="icons"><span>${codexIcon}</span><span>${claudeCodeIcon}</span><span>${antigravityIcon}</span></span>
 <span id="onboard-label">Onboard your agent</span>
 <svg class="copyicon" viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
 </button>
@@ -329,12 +354,15 @@ h1{font-size:40px;letter-spacing:-.02em;margin:0 0 6px}
 <div id="fallback" hidden><p>Copy was blocked by your browser. Select this text and copy it to your agent:</p><textarea id="fallback-text" readonly></textarea></div>
 </div>
 <p class="bad" id="bad" hidden>This link is incomplete. Ask for a new one.</p>
-<p class="note">This link is yours; do not share it.</p>
+<p class="note"><svg class="lock" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>This link is yours; do not share it.</span></p>
+</div></main>
+<canvas id="scene" aria-hidden="true"></canvas>
 <script>const code=location.hash.slice(1),ok=/^inv_[a-f0-9]{32}$/.test(code);
 const prompt='Install the Spyglass CLI (npm install -g ${PACKAGE}), join with my invite: spyglass join "'+location.href+'" — then ask me what dataset I want and build it with spyglass annotate --objects auto --discover-frames 5 --frames 50 --max-credits 100. Docs: https://spyglass-roan.vercel.app/docs.md';
 const label=document.getElementById("onboard-label");
 document.getElementById("onboard").onclick=async()=>{try{if(!navigator.clipboard)throw new Error("no clipboard");await navigator.clipboard.writeText(prompt);label.textContent="Copied — paste it to your agent";setTimeout(()=>label.textContent="Onboard your agent",3000)}catch{const f=document.getElementById("fallback"),t=document.getElementById("fallback-text");t.value=prompt;f.hidden=false;t.focus();t.select()}};
-if(!ok){document.getElementById("onboard-wrap").hidden=true;document.getElementById("bad").hidden=false}</script>`;
+if(!ok){document.getElementById("onboard-wrap").hidden=true;document.getElementById("bad").hidden=false}</script>
+<script>${shoreScene}</script>`;
 
 const LOGIN = `<form method="post" action="/admin"><input name="secret" type="password" placeholder="Admin password" autocomplete="current-password" required><button>Sign in</button></form>`;
 
@@ -372,7 +400,9 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
     await env.DB.prepare("INSERT INTO tokens (hash, user_id, created_at) VALUES (?, ?, ?)").bind(await sha(token), row.user_id, now()).run();
     return Response.json({ token });
   }
-  if (path === "/join" && method === "GET") return html(JOIN);
+  if (path === "/icon.svg" && method === "GET") return new Response(iconSvg, { headers: { "content-type": "image/svg+xml", "cache-control": "public, max-age=86400" } });
+  if (path === "/favicon.ico" && method === "GET") return new Response(favicon, { headers: { "content-type": "image/x-icon", "cache-control": "public, max-age=86400" } });
+  if (path === "/join" && method === "GET") return html(JOIN, 200, "");
   if (path === "/v1/auth/invite" && method === "POST") {
     await rateLimit(env, `invite:${ip}`, 10);
     const { invite } = await body<{ invite: string }>(request);
@@ -405,8 +435,8 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
   }
   if (path === "/activate") {
     const page = (message: string, status = 200) =>
-      new Response(`<!doctype html><meta charset="utf-8"><title>Spyglass login</title><style>body{font:18px system-ui;max-width:420px;margin:15vh auto;padding:0 24px}input,button{font:inherit;padding:12px;width:100%;box-sizing:border-box;margin-top:8px}button{background:#263fa9;color:#fff;border:0}</style><h1>Spyglass</h1>${message}`,
-        { status, headers: { "content-type": "text/html; charset=utf-8", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'" } });
+      new Response(`<!doctype html><meta charset="utf-8"><style>body{font:18px system-ui;max-width:420px;margin:15vh auto;padding:0 24px}input,button{font:inherit;padding:12px;width:100%;box-sizing:border-box;margin-top:8px}button{background:#263fa9;color:#fff;border:0}</style>${HEAD}<h1>Spyglass</h1>${message}`,
+        { status, headers: { "content-type": "text/html; charset=utf-8", "content-security-policy": "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'" } });
     const code = (url.searchParams.get("code") ?? "").replace(/[^A-Z0-9]/g, "");
     if (method === "GET") return page(`<p>Check that this matches your terminal: <b>${code}</b></p><form method="post"><input type="hidden" name="code" value="${code}"><input name="invite" type="password" placeholder="Invite code" required><button>Authorize this device</button></form>`);
     await rateLimit(env, `activate:${ip}`, 10);

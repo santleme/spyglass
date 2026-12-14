@@ -265,3 +265,19 @@
   .docs-cards { grid-template-columns: minmax(0, 1fr); }
   .docs-body h1 { font-size: 36px; line-height: 42px; }
 }
+
+/* Scrollbars in the dark theme: the page bar belongs to <html>, so it is chosen from there. */
+@media (hover: hover) and (pointer: fine) {
+  .docs-shell[data-theme="dark"], :root:has(.docs-shell[data-theme="dark"]) { --sb-track: #1B1950; --sb-thumb: var(--lilac); --sb-thumb-hover: var(--pale); --sb-light: var(--white); --sb-shade: var(--brand-hover); }
+  @media (prefers-color-scheme: dark) {
+    .docs-shell[data-theme="system"], :root:has(.docs-shell[data-theme="system"]) { --sb-track: #1B1950; --sb-thumb: var(--lilac); --sb-thumb-hover: var(--pale); --sb-light: var(--white); --sb-shade: var(--brand-hover); }
+  }
+}
+
+/* Softened corners, from tokens.css. */
+.docs-header-actions button, .docs-request, .docs-actions button, .docs-code-head button { border-radius: var(--radius-button); }
+.docs-search input { border-radius: var(--radius-field); }
+.docs-search-results { border-radius: var(--radius-popup); }
+.docs-search-results a { border-radius: var(--radius-field); }
+.docs-code, .docs-body code { border-radius: var(--radius-code); }
+.docs-card { border-radius: var(--radius-card); }

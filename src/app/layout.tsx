@@ -3,6 +3,7 @@ import Script from "next/script";
 import { Funnel_Display, IBM_Plex_Mono, Inter } from "next/font/google";
 import { Analytics } from "@vercel/analytics/next";
 import "./globals.css";
+import "./scrollbars.css";
 
 const display = Funnel_Display({ variable: "--font-funnel", subsets: ["latin"] });
 const body = Inter({ variable: "--font-inter", subsets: ["latin"] });

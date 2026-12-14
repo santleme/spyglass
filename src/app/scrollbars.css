@@ -1,0 +1,55 @@
+/* Pixel scrollbars in the Spyglass palette. Mouse and trackpad only: touch devices keep their native bars.
+   Surfaces choose their colours with the --sb-* properties; the mark is the four squares of the logo. */
+
+@media (hover: hover) and (pointer: fine) {
+  :root {
+    --sb-track: var(--tint);
+    --sb-thumb: var(--brand);
+    --sb-thumb-hover: var(--brand-hover);
+    --sb-light: var(--lilac);
+    --sb-shade: var(--brand-deep);
+    /* --pale, written out: a data URI cannot read custom properties. */
+    --sb-mark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='5' shape-rendering='crispEdges' fill='%23E9E5FD'%3E%3Cpath d='M3 0h2v2H3zM6 0h2v2H6zM0 3h2v2H0zM3 3h2v2H3z'/%3E%3C/svg%3E");
+  }
+
+  /* Dark surfaces: a light thumb and no track, so it reads against indigo. */
+  .cli pre, .meter pre, .output .screen, .docs-code pre, .opening {
+    --sb-track: transparent;
+    --sb-thumb: var(--lilac);
+    --sb-thumb-hover: var(--pale);
+    --sb-light: var(--white);
+    --sb-shade: var(--brand-hover);
+    /* --brand-deep */
+    --sb-mark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='5' shape-rendering='crispEdges' fill='%232C2482'%3E%3Cpath d='M3 0h2v2H3zM6 0h2v2H6zM0 3h2v2H0zM3 3h2v2H3z'/%3E%3C/svg%3E");
+  }
+
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: var(--sb-track); }
+  ::-webkit-scrollbar-button { display: none; }
+
+  /* The ends step in by 2px: the body stops short and a narrower cap finishes it. */
+  ::-webkit-scrollbar-thumb { background-color: transparent; background-repeat: no-repeat; min-height: 32px; min-width: 32px; }
+  ::-webkit-scrollbar-thumb:vertical {
+    background-image: var(--sb-mark),
+      linear-gradient(var(--sb-light), var(--sb-light)), linear-gradient(var(--sb-shade), var(--sb-shade)),
+      linear-gradient(var(--sb-thumb), var(--sb-thumb)), linear-gradient(var(--sb-thumb), var(--sb-thumb)),
+      linear-gradient(var(--sb-thumb), var(--sb-thumb));
+    background-size: 8px 5px, 2px calc(100% - 4px), 2px calc(100% - 4px), 100% calc(100% - 4px), 6px 2px, 6px 2px;
+    background-position: center, left 2px, right 2px, left 2px, 2px top, 2px bottom;
+  }
+  ::-webkit-scrollbar-thumb:horizontal {
+    background-image: var(--sb-mark),
+      linear-gradient(var(--sb-light), var(--sb-light)), linear-gradient(var(--sb-shade), var(--sb-shade)),
+      linear-gradient(var(--sb-thumb), var(--sb-thumb)), linear-gradient(var(--sb-thumb), var(--sb-thumb)),
+      linear-gradient(var(--sb-thumb), var(--sb-thumb));
+    background-size: 8px 5px, calc(100% - 4px) 2px, calc(100% - 4px) 2px, calc(100% - 4px) 100%, 2px 6px, 2px 6px;
+    background-position: center, 2px top, 2px bottom, 2px top, left 2px, right 2px;
+  }
+  ::-webkit-scrollbar-thumb:hover, ::-webkit-scrollbar-thumb:active { --sb-thumb: var(--sb-thumb-hover); }
+
+  /* Firefox has no scrollbar parts: a thin bar in the same colours. Chromium ignores the parts above if these
+     properties are set, so they stay behind this test. */
+  @supports not selector(::-webkit-scrollbar) {
+    * { scrollbar-width: thin; scrollbar-color: var(--sb-thumb) var(--sb-track); }
+  }
+}

@@ -111,7 +111,7 @@ export function noise(n: number) {
 export const reducedMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
 
 /**
- * Sizes a canvas to its box and calls `draw` every frame while it is on screen.
+ * Sizes a canvas to its box and calls `draw` every frame while it is on screen; off screen the loop stops.
  * With reduced motion it draws one settled frame and redraws only on resize.
  */
 export function runScene(
@@ -123,7 +123,6 @@ export function runScene(
   const still = reducedMotion();
   let frame = 0;
   let start = 0;
-  let visible = true;
   const paint = (ms: number) => {
     const w = canvas.clientWidth;
     const h = canvas.clientHeight;
@@ -136,7 +135,7 @@ export function runScene(
   };
   const tick = (now: number) => {
     start ||= now;
-    if (visible) paint(now - start);
+    paint(now - start);
     frame = requestAnimationFrame(tick);
   };
   const resized = () => paint(62_580);
@@ -148,7 +147,9 @@ export function runScene(
     typeof IntersectionObserver === 'undefined'
       ? null
       : new IntersectionObserver(([entry]) => {
-          visible = entry.isIntersecting;
+          if (still) return;
+          cancelAnimationFrame(frame);
+          if (entry.isIntersecting) frame = requestAnimationFrame(tick);
         });
   observer?.observe(canvas);
   return () => {

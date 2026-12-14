@@ -1,0 +1,24 @@
+{
+  "benchmark": "hero_day_cycle",
+  "date": "2026-12-13",
+  "environment": {
+    "provider": "local",
+    "gpu": null,
+    "cpu": 12,
+    "browser": "Chrome Headless Shell 160, software rendering, WSL2"
+  },
+  "workload": {
+    "page": "landing hero at 1440x900, next dev",
+    "window_seconds": 8
+  },
+  "metrics": {
+    "main_thread_busy_percent": {
+      "with_living_dither": 51.4,
+      "static_dither_before": 49.4
+    },
+    "dither_step_ms": 80
+  },
+  "repetitions": 1,
+  "notes": "One run each. Software rendering overstates the cost against a GPU browser; compare the values only with each other.",
+  "source": "feat/docs-and-violet-theme, uncommitted changes on fdbe424"
+}

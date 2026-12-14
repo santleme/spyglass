@@ -1,0 +1,58 @@
+{
+  "benchmark": "hero_day_cycle",
+  "date": "2026-12-14",
+  "environment": {
+    "provider": "local",
+    "gpu": null,
+    "cpu": 16,
+    "browser": "Chrome Headless Shell 159.0.8154.6, software rendering, WSL2"
+  },
+  "workload": {
+    "page": "landing hero, next build + next start",
+    "window_seconds": 8
+  },
+  "metrics": {
+    "desktop_1440": {
+      "fps": 60.1,
+      "main_thread_busy_percent": 21.2,
+      "busy_runs": [
+        21.2,
+        21.2,
+        21.1
+      ]
+    },
+    "mobile_390_emulated_cpu4x": {
+      "fps": 60.1,
+      "main_thread_busy_percent": 31.9,
+      "busy_runs": [
+        33.6,
+        31.9,
+        31.5
+      ]
+    },
+    "baseline_main": {
+      "code": "782d6c09a4ca3167dc6691e3aa67e971a92d63b6",
+      "desktop_1440": {
+        "fps": 60.1,
+        "main_thread_busy_percent": 17.0,
+        "busy_runs": [
+          17.6,
+          17.0,
+          16.1
+        ]
+      },
+      "mobile_390_emulated_cpu4x": {
+        "fps": 60.0,
+        "main_thread_busy_percent": 27.3,
+        "busy_runs": [
+          27.3,
+          27.9,
+          25.3
+        ]
+      }
+    }
+  },
+  "repetitions": 3,
+  "notes": "Median of 3 runs, 8 s window each. mobile_390_emulated_cpu4x is emulation (390x844, touch, DPR 3, CPU throttled 4x), not a real device: none was available. Software rendering; not a GPU browser.",
+  "source": "ae136fcb9eb0529f5a176fe49e384fe185421836"
+}

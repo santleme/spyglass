@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "./tokens.css";
 
 @layer base {
   :root { --brand: #3F3DA1; --brand-deep: #2C2482; --brand-hover: #5654C0; --box: #312B8A; --note: #332A8B; --shadow: #302A90; --edge: #1A126C; --lilac: #AFA6FC; --white: #F5F4FF; --pale: #E9E5FD; --paper: #FDFDFF; --ink: #171545; --tint: #ECEBFF; --grey: #55547A; --line: #D7D6FA; --line-strong: #C4C1F7; --dot: #8D8AE8; --stripe: #B8B6F5; }
@@ -142,10 +143,10 @@
   .marks-note { margin-top: 40px; font-size: 14px; line-height: 20px; color: var(--pale); text-align: center; }
   @keyframes rise { from { opacity: 0; transform: translateY(16px); } }
   @keyframes bob { 50% { transform: translateY(-6px); } }
-  .demo { background: var(--brand); color: var(--white); padding-top: 96px; }
-  .demo .wrap { display: grid; gap: 24px; justify-items: start; }
+  .demo { position: relative; background: var(--brand); color: var(--white); padding-top: 96px; padding-bottom: clamp(240px, 20vw, 420px); }
+  .demo .wrap { position: relative; z-index: 1; display: grid; gap: 24px; justify-items: start; }
   .demo h2 + p { margin-top: 16px; }
-  .shore-scene { display: block; width: 100%; height: 260px; margin-top: 24px; }
+  .shore-scene { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
   footer { background: var(--paper); color: var(--ink); }
   .footer-grid { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 2fr) 1fr minmax(0, 1.5fr); gap: 40px 32px; padding-block: 56px 64px; font-size: 16px; line-height: 22px; }
   .footer-grid .logo { color: var(--brand); }
@@ -183,7 +184,6 @@
     .why blockquote { font-size: 26px; line-height: 34px; }
     .why blockquote strong { font-size: 72px; }
     .marks { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 32px 16px; }
-    .shore-scene { height: 220px; }
     .clock { display: none; }
     .statusbar { padding-inline: 12px; font-size: 13px; }
     .statusbar nav { column-gap: 8px; }
@@ -216,4 +216,48 @@
 .curation button:hover, .hero a.hero-cta:hover, .cli .agent button:hover, .docs-actions button:hover { background: var(--brand-hover); }
 @media (prefers-reduced-motion: reduce) {
   .curation button, .hero a.hero-cta, .cli .agent button, .docs-actions button { transition: none; }
+}
+
+/* The hero's buttons and terminal keep the site's indigo and take a touch of the scene's light. hero-scene.tsx sets the
+   --hero-* properties on the section; --hero-base is how much of the indigo stays. The private beta note does not change. */
+.hero { --hero-base: 80%; }
+.hero .button, .hero .command button {
+  background: color-mix(in oklch, var(--pale) var(--hero-base), var(--hero-pale, var(--pale)));
+  color: color-mix(in oklch, var(--brand) var(--hero-base), var(--hero-ink, var(--brand)));
+}
+.hero a.hero-cta {
+  background: color-mix(in oklch, var(--brand-deep) var(--hero-base), var(--hero-deep, var(--brand-deep)));
+  border-color: color-mix(in oklch, var(--shadow) var(--hero-base), var(--hero-box, var(--shadow)));
+}
+.hero a.hero-cta:hover { background: color-mix(in oklch, var(--brand-hover) var(--hero-base), var(--hero-hover, var(--brand-hover))); }
+.hero .command {
+  background: color-mix(in oklch, var(--box) var(--hero-base), var(--hero-box, var(--box)));
+  border-color: color-mix(in oklch, var(--edge) var(--hero-base), var(--hero-edge, var(--edge)));
+  box-shadow: 8px 8px 0 color-mix(in srgb, color-mix(in oklch, var(--shadow) var(--hero-base), var(--hero-box, var(--shadow))) 75%, transparent);
+}
+/* The other tabs sit on the open sky, which turns light by day: a veil of the terminal's colour keeps them readable. */
+.hero .install-tabs button[aria-selected="false"] {
+  background: color-mix(in srgb, color-mix(in oklch, var(--box) var(--hero-base), var(--hero-box, var(--box))) 60%, transparent);
+}
+.hero .install-tabs button[aria-selected="true"] {
+  background: color-mix(in oklch, var(--box) var(--hero-base), var(--hero-box, var(--box)));
+  border-color: color-mix(in oklch, var(--edge) var(--hero-base), var(--hero-edge, var(--edge)));
+}
+
+/* Softened corners. Scenes, the logo and the scrollbars stay square. */
+.button, .hero a.hero-cta, .hero .command button, .curation button, .cli .agent button, .demo .mail { border-radius: var(--radius-button); }
+.hero .command, .cli pre, .meter pre, .output .terminal-command, .terminal { border-radius: var(--radius-code); }
+.meter, .curation { border-radius: var(--radius-card); }
+.entry { border-radius: var(--radius-popup); }
+.install-tabs button { border-radius: var(--radius-button) var(--radius-button) 0 0; }
+/* The terminal's children follow its inner corner (outer radius less the 2px border). */
+.tabs button:first-child { border-top-left-radius: calc(var(--radius-code) - 2px); }
+.tabs button:last-child { border-top-right-radius: calc(var(--radius-code) - 2px); }
+.output .screen { border-radius: 0 0 calc(var(--radius-code) - 2px) calc(var(--radius-code) - 2px); }
+/* The command box sits under the selected install tab, so that corner stays joined. */
+.hero .install-command { border-top-left-radius: 0; }
+/* The frame scene keeps its square corners. */
+.curation { border-top-left-radius: 0; border-bottom-left-radius: 0; }
+@media (max-width: 1024px) {
+  .curation { border-radius: 0 0 var(--radius-card) var(--radius-card); }
 }

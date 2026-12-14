@@ -26,3 +26,13 @@ def test_discover_entrypoint_imports_without_cv2_or_pycocotools():
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "ok"
+
+
+def test_the_modal_entrypoints_parse():
+    """Modal imports modal_app.py, modal_service.py and discover_app.py on deploy; a syntax or
+    import-order mistake there fails a deploy rather than a test. Parsing is everything that can
+    be checked without the Modal SDK and a GPU."""
+    import ast
+
+    for module in ("modal_app.py", "modal_service.py", "discover_app.py"):
+        ast.parse((ENGINE / module).read_text())

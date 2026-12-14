@@ -1,0 +1,8 @@
+/* Corner radii shared by the site, the docs and the Worker's pages. Pixel art, logo and scenes stay square. */
+:root {
+  --radius-button: 6px;
+  --radius-card: 6px;
+  --radius-popup: 6px;
+  --radius-code: 4px;
+  --radius-field: 4px;
+}

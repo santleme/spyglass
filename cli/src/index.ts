@@ -164,11 +164,24 @@ async function upload(jobId: string, file: { path: string; name: string; size: n
   if (file.size <= size) return void (await send(target, 0, file.size - 1));
   const { upload_id, parts } = await json<{ upload_id: string; parts: number }>(target, {});
   const id = encodeURIComponent(upload_id);
-  const done = [];
-  for (let part = 1; part <= parts; part++) {
-    done.push(await send(`${target}?upload_id=${id}&part=${part}`, (part - 1) * size, Math.min(part * size, file.size) - 1));
-    progress("upload_part", { file: file.name, part, parts }, `${file.name}: part ${part}/${parts}`);
-  }
+  // Three parts in flight: each one is a separate HTTP request, and waiting for each round
+  // trip in turn leaves the link idle for most of a large upload. The parts land out of order
+  // and are put together by number, so they may be sent at once; failures still stop the job.
+  const done: { part: number; etag: string }[] = new Array(parts);
+  let next = 1, failed = false;
+  const worker = async () => {
+    while (!failed && next <= parts) {
+      const part = next++;
+      try {
+        done[part - 1] = await send(`${target}?upload_id=${id}&part=${part}`, (part - 1) * size, Math.min(part * size, file.size) - 1);
+        progress("upload_part", { file: file.name, part, parts }, `${file.name}: part ${part}/${parts}`);
+      } catch (error) {
+        failed = true;
+        throw error;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(3, parts) }, worker));
   await json(`${target}?upload_id=${id}`, { parts: done });
 }
 

@@ -5,6 +5,11 @@ on:
     paths:
       - "api/**"
       - "engine/**"
+      # The Worker bundles these from the site (see api/src/index.ts and api/scripts/scene-entry.ts).
+      - "src/components/**"
+      - "src/app/tokens.css"
+      - "src/app/icon.svg"
+      - "src/app/favicon.ico"
       - ".github/workflows/deploy.yml"
   workflow_dispatch:
 permissions:

@@ -25,6 +25,31 @@
    "source": "results/2026-12-13-annotate-job.json",
    "workload": "500 frames sampled from 600 s synthetic video, 2 concepts"
   },
+  "annotate_prefetch_and_text_cache_ab": {
+   "code": "PR #32 (arena/8f674697-spyglass)",
+   "environment": {
+    "gpu": "L4",
+    "cpu": 8,
+    "provider": "modal",
+    "model": "SAM 3 (official, bf16)"
+   },
+   "measured": "2026-12-13",
+   "metrics": {
+    "old_seconds": [
+     28.51,
+     28.84
+    ],
+    "new_seconds": [
+     23.86,
+     22.97
+    ],
+    "annotations_equal": true,
+    "backbone_input_equal_to_processor": true,
+    "cost_usd_estimate": 0.05
+   },
+   "source": "results/2026-12-13-annotate-prefetch-ab.json",
+   "workload": "30 COCO val2017 images, 10 concepts, same container, two rounds"
+  },
   "concept_discovery_samtok": {
    "caveats": "Caption phrases are not clean classes (normalization required, PR #6). Mask count unreliable: 101 masks for 8 phrases on one image; masks are not used.",
    "environment": {
@@ -91,6 +116,147 @@
    },
    "caveats": "Small sample (50 images); prompts are GT categories, so this measures labeling given correct concepts, not end-to-end auto. Discovery concept P/R in result file; exact-string vs COCO categories understates it."
   },
+  "hero_day_cycle": {
+   "measured": "2026-12-14",
+   "code": "ae136fcb9eb0529f5a176fe49e384fe185421836",
+   "environment": {
+    "provider": "local",
+    "gpu": null,
+    "cpu": 16,
+    "browser": "Chrome Headless Shell 159.0.8154.6, software rendering, WSL2"
+   },
+   "workload": "landing hero, next build + next start, 8 s window, median of 3",
+   "metrics": {
+    "desktop_1440": {
+     "fps": 60.1,
+     "main_thread_busy_percent": 21.2,
+     "busy_runs": [
+      21.2,
+      21.2,
+      21.1
+     ]
+    },
+    "mobile_390_emulated_cpu4x": {
+     "fps": 60.1,
+     "main_thread_busy_percent": 31.9,
+     "busy_runs": [
+      33.6,
+      31.9,
+      31.5
+     ]
+    },
+    "baseline_main": {
+     "code": "782d6c09a4ca3167dc6691e3aa67e971a92d63b6",
+     "desktop_1440": {
+      "fps": 60.1,
+      "main_thread_busy_percent": 17.0,
+      "busy_runs": [
+       17.6,
+       17.0,
+       16.1
+      ]
+     },
+     "mobile_390_emulated_cpu4x": {
+      "fps": 60.0,
+      "main_thread_busy_percent": 27.3,
+      "busy_runs": [
+       27.3,
+       27.9,
+       25.3
+      ]
+     }
+    }
+   },
+   "caveats": "Median of 3 runs, 8 s window each. mobile_390_emulated_cpu4x is emulation (390x844, touch, DPR 3, CPU throttled 4x), not a real device: none was available. Software rendering; not a GPU browser.",
+   "source": "results/2026-12-14-hero-day-cycle.json"
+  },
+  "lighthouse_scene": {
+   "measured": "2026-12-14",
+   "code": "ae136fcb9eb0529f5a176fe49e384fe185421836",
+   "environment": {
+    "provider": "local",
+    "gpu": null,
+    "cpu": 16,
+    "browser": "Chrome Headless Shell 159.0.8154.6, software rendering, WSL2"
+   },
+   "workload": "landing final section on screen, next build + next start, 8 s window, median of 3",
+   "metrics": {
+    "desktop_1440": {
+     "fps": 60.0,
+     "main_thread_busy_percent": 9.5,
+     "busy_runs": [
+      9.6,
+      9.5,
+      9.4
+     ]
+    },
+    "mobile_390_emulated_cpu4x": {
+     "fps": 60.0,
+     "main_thread_busy_percent": 17.8,
+     "busy_runs": [
+      17.8,
+      18.0,
+      16.2
+     ]
+    },
+    "baseline_main": {
+     "code": "782d6c09a4ca3167dc6691e3aa67e971a92d63b6",
+     "desktop_1440": {
+      "fps": 60.0,
+      "main_thread_busy_percent": 4.0,
+      "busy_runs": [
+       4.0,
+       4.0,
+       3.4
+      ]
+     },
+     "mobile_390_emulated_cpu4x": {
+      "fps": 60.1,
+      "main_thread_busy_percent": 12.0,
+      "busy_runs": [
+       12.0,
+       13.1,
+       11.5
+      ]
+     }
+    }
+   },
+   "caveats": "Median of 3 runs, 8 s window each. mobile_390_emulated_cpu4x is emulation (390x844, touch, DPR 3, CPU throttled 4x), not a real device: none was available. Software rendering; not a GPU browser.",
+   "source": "results/2026-12-14-lighthouse-scene.json"
+  },
+  "invite_scene": {
+   "measured": "2026-12-14",
+   "code": "ae136fcb9eb0529f5a176fe49e384fe185421836",
+   "environment": {
+    "provider": "local",
+    "gpu": null,
+    "cpu": 16,
+    "browser": "Chrome Headless Shell 159.0.8154.6, software rendering, WSL2"
+   },
+   "workload": "invite page (/join) from local wrangler dev, falling blocks running, 8 s window, median of 3",
+   "metrics": {
+    "desktop_1440": {
+     "fps": 60.1,
+     "main_thread_busy_percent": 4.8,
+     "busy_runs": [
+      4.3,
+      4.8,
+      5.5
+     ]
+    },
+    "mobile_390_emulated_cpu4x": {
+     "fps": 60.0,
+     "main_thread_busy_percent": 10.6,
+     "busy_runs": [
+      11.0,
+      10.2,
+      10.6
+     ]
+    }
+   },
+   "caveats": "Median of 3 runs, 8 s window each. mobile_390_emulated_cpu4x is emulation (390x844, touch, DPR 3, CPU throttled 4x), not a real device: none was available. Software rendering; not a GPU browser.",
+   "source": "results/2026-12-14-invite-scene.json"
+  },
   "annotate_quality_verification": {
    "measured": "2026-12-13",
    "source": "results/2026-12-13-clef-verification.json",
@@ -122,5 +288,5 @@
    "caveats": "Negative result: DINO Tiny confirmation/recovery does not beat SAM 3 alone at its best-review threshold on this sample. Do not claim DINO fusion gains from this design."
   }
  },
- "updated": "2026-12-13"
+ "updated": "2026-12-14"
 }
