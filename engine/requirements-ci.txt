@@ -1,0 +1,14 @@
+# CI engine-test deps: everything the test suite imports, plus the lint/test
+# tooling. Deliberately excludes the GPU-runtime stack (torch, torchvision,
+# huggingface-hub, timm, sam3 — only the Modal entrypoints and the lazily
+# imported Sam3 touch them) and Modal (deploy/benchmarks only), plus
+# static-ffmpeg (nothing imports it). The shared pins must match
+# requirements.txt and requirements-dev.txt exactly — tests/test_requirements_pins.py
+# fails when they drift, so CI never tests against a stale version.
+numpy==1.26.4
+pillow==13.0.0
+opencv-python-headless==4.11.0.86
+pycocotools==2.0.11
+supervision==0.33.2
+pytest==9.2.0
+ruff==0.17.7

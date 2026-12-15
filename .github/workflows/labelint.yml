@@ -8,6 +8,13 @@ on:
 permissions:
   contents: read
 
+# One CI per ref, newest wins: a push supersedes the run it replaces, so a
+# pending run can be cancelled instead of burning a full suite per push.
+# Main is never cancelled, so every merge keeps its validation record.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   labelint:
     name: labelint over generated exports

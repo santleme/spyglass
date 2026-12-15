@@ -1,7 +1,7 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "description": "spyglass turns images and videos into annotated computer vision datasets (boxes and masks) by naming what to find. The API is in private beta and invite only: there is no public sign-up. Obtain an account token through the spyglass CLI (`spyglass join` with an invite link, or `spyglass login`) and send it as a bearer token. The invite and device-login bootstrap endpoints are intentionally not part of this public description.\n\nMoney is integer microdollars end to end (1 USD = 1,000,000 microdollars); fields ending in `_usd` are decimal dollar views of the same amounts. The server is the price authority: read current prices from `GET /v1/balance` or `POST /v1/estimates`, never compute them client-side. Creating a job reserves its maximum cost against the balance; settlement charges only what was produced and never more than the authorized `max_cost_micro`. Failed and cancelled jobs cost 0. Results are deleted 24 hours after a job finishes.\n\nAuthenticated requests are rate limited to 600 per minute per account (result file downloads have a separate, higher budget). A `429` may include retry headers or structured limit details depending on the deployed API version; clients must handle their absence. Errors always have the shape `{\"error\": {\"code\": \"...\", \"message\": \"...\"}}`.",
+    "description": "spyglass turns images and videos into annotated computer vision datasets (boxes and masks) by naming what to find. The API is in private beta and invite only: there is no public sign-up. Obtain an account token through the spyglass CLI (`spyglass join` with an invite link, or `spyglass login`) and send it as a bearer token. The invite and device-login bootstrap endpoints are intentionally not part of this public description.\n\nMoney is integer microdollars end to end (1 USD = 1,000,000 microdollars); fields ending in `_usd` are decimal dollar views of the same amounts. The server is the price authority: read current prices from `GET /v1/balance` or `POST /v1/estimates`, never compute them client-side. Creating a job reserves its maximum cost against the balance; settlement charges only what was produced and never more than the authorized `max_cost_micro`. Failed and cancelled jobs cost 0, and an annotation that finds zero objects in the whole dataset also settles at 0 with the dataset and report still delivered. Results are deleted 24 hours after a job finishes.\n\nAuthenticated requests are rate limited to 600 per minute per account (result file downloads have a separate, higher budget). A `429` may include retry headers or structured limit details depending on the deployed API version; clients must handle their absence. Errors always have the shape `{\"error\": {\"code\": \"...\", \"message\": \"...\"}}`.",
     "title": "spyglass API",
     "version": "v1"
   },
@@ -1196,7 +1196,7 @@
             ]
           },
           "used_micro": {
-            "description": "Settled charge in microdollars; null until the job finishes. Failed and cancelled jobs settle at 0.",
+            "description": "Settled charge in microdollars; null until the job finishes. Failed and cancelled jobs, and annotations that find zero objects in the whole dataset, settle at 0.",
             "type": [
               "integer",
               "null"

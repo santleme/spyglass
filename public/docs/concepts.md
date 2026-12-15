@@ -10,7 +10,7 @@ spyglass works with a small set of terms. The rest of the documentation uses the
 | Object | A thing to find, named in plain words, such as `hand` or `screwdriver`. |
 | Frame | One image taken from a video. Each frame is labeled on its own. |
 | Job | One run: the inputs, the objects, the format and a cost ceiling. |
-| Balance | Dollars of processing. Video is $0.10/min at 1 FPS; images are $2 per 1,000. You pay only for processed frames. |
+| Balance | Dollars of processing. Video is $0.10/min at 1 FPS; images are $2 per 1,000. You pay only for processed frames, and an annotation that finds zero objects in the whole dataset costs $0. |
 | Dataset | The output folder: images, labels and two report files. |
 | Format | The label format of the dataset: `coco`, `yolo` or `yolo-seg`. |
 

@@ -403,6 +403,15 @@ async function download(jobId: string, output: string) {
 /** Worth asking again: the network or the server failed. Anything else would fail the same way. */
 const passing = (error: unknown) => error instanceof CliError && (["network", "internal"].includes(error.code) || /^http_5/.test(error.code));
 
+/** Seconds between job polls. An advanced knob for tests; the default is 2, and anything
+ *  that is not a positive number falls back to it. Clamped to [0.05, 30]: below that the
+ *  API rate limit kills the wait, and a huge value would sleep past the job's end (and
+ *  past setTimeout's 32-bit limit, which turns the pause into a 1 ms busy poll). */
+const pollSeconds = (): number => {
+  const raw = Number(process.env.SPYGLASS_POLL_SECONDS ?? "");
+  return Number.isFinite(raw) && raw > 0 ? Math.min(30, Math.max(0.05, raw)) : 2;
+};
+
 /** Local wait budget for one job leg. The server may legitimately keep a job
  *  queued far longer (QUEUE_LIMIT) than a caller wants to block, so giving up
  *  locally is not failure: the job keeps running and re-running the same
@@ -423,7 +432,7 @@ async function follow(jobId: string, resume: string) {
   waiting = jobId;
   let last = "", failures = 0;
   const pause = (seconds: number) => new Promise((r) => setTimeout(r, seconds * 1000));
-  for (const end = Date.now() + minutes * 60_000; Date.now() < end; await pause(2)) {
+  for (const end = Date.now() + minutes * 60_000; Date.now() < end; await pause(pollSeconds())) {
     let job: Job;
     try {
       job = await json<Job>(`/v1/jobs/${jobId}`);

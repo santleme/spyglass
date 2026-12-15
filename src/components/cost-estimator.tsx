@@ -21,7 +21,7 @@ export function CostEstimator() {
         <div>
           <h2>Know the most it can cost</h2>
           <p>Video is $0.10 per minute at 1 frame per second, images $2 per 1,000, and object discovery is included with annotation. You pay only for processed frames, and a job never goes over the ceiling you set.</p>
-          <p className="kicker">Failed jobs are free. There are no payments yet: invited teams receive $20 of free processing balance.</p>
+          <p className="kicker">Failed jobs and datasets with zero objects are free. There are no payments yet: invited teams receive $20 of free processing balance.</p>
         </div>
         <div className="meter">
           <label htmlFor="minutes">Minutes of video at 1 FPS</label>

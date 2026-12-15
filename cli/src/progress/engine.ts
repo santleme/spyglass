@@ -6,7 +6,7 @@ import { barGlyphs, compactRenderer, fullRenderer, plainRenderer, type Output, t
 import type { Mode } from "./select.js";
 
 /** Lines the user must see whatever the mode: they carry an action or a cost. */
-const NOTICES = new Set(["login", "results_expired"]);
+const NOTICES = new Set(["login", "results_expired", "interrupted"]);
 /** Events that only feed the drawing: the drawn modes say the same thing themselves. */
 const DRAWN = new Set(["downloading", "upload_part", "uploaded", "download", "job_state", "job.reconnecting"]);
 

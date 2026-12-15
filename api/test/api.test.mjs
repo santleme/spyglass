@@ -1279,3 +1279,67 @@ test("estimates separate final cost, upfront, temporarily required balance and r
   assert.equal(classic.budget.conditional_refund_micro, 250_000, "classic link prices the same refund");
   assert.equal(classic.budget.final_cost_micro, 2_000);
 });
+
+test("a dataset with zero objects settles at $0, is delivered, and still consumes usage caps", async () => {
+  const { token } = await account("zero-objects", 10_000);
+  const before = await balanceMicro(token);
+  // A full-size video job that finds nothing: free, but its 2,000 produced
+  // frames still count toward the daily cap (2,000 in the test env), so
+  // empty runs cannot farm GPU past the existing limits.
+  const { data: job, status } = await call("/v1/jobs", { method: "POST", token,
+    json: { files: [{ name: "v.mp4", size: 3 }], objects: ["cat"], frames: 2000, max_cost_micro: 4_000_000 },
+    headers: { "idempotency-key": "zero-ann" } });
+  assert.equal(status, 201, JSON.stringify(job));
+  await call(`/v1/jobs/${job.id}/files/v.mp4`, { method: "PUT", token, body: "abc" });
+  await start(token, job.id);
+  const secret = lastJob.secret;
+  await call(`/internal/jobs/${job.id}/outputs/report.json`, { method: "PUT", token: secret, body: "{}" });
+  const done = await call(`/internal/jobs/${job.id}/done`, { method: "POST", token: secret,
+    json: { report: { images: 2000, objects: 0, produced: { video_frames: 2000, images: 0 },
+      objects_per_class: { cat: 0 }, failures: [] } } });
+  assert.equal(done.status, 200);
+  const view = (await call(`/v1/jobs/${job.id}`, { token })).data;
+  assert.equal(view.state, "completed", "empty dataset is delivered, not failed");
+  assert.equal(view.used_micro, 0, "zero objects, zero charge");
+  assert.equal(await balanceMicro(token), before, "the whole reservation is released");
+  const files = (await call(`/v1/jobs/${job.id}/result`, { token })).data.files;
+  assert.ok(files.includes("report.json"), "results stay downloadable");
+  const next = await create(token, "zero-next");
+  assert.equal(next.status, 429, "produced units still consume the daily cap");
+  assert.equal(next.data.error.reason, "daily_cap");
+});
+
+test("zero-object rule needs an explicit objects: 0; found objects charge normally", async () => {
+  const { token } = await account("zero-explicit", 10);
+  const before = await balanceMicro(token);
+  const finish = async (key, report) => {
+    const { data: job } = await create(token, key);
+    await upload(token, job.id);
+    await start(token, job.id);
+    await call(`/internal/jobs/${job.id}/done`, { method: "POST", token: lastJob.secret, json: { report } });
+    return (await call(`/v1/jobs/${job.id}`, { token })).data;
+  };
+  // A report without the objects field is incomplete, not empty: it charges.
+  assert.equal((await finish("no-field", { images: 1 })).used_micro, 2_000);
+  // Negative images inside a dataset that found something charge normally.
+  assert.equal((await finish("some-objects", { images: 1, objects: 3 })).used_micro, 2_000);
+  assert.equal((await finish("explicit-zero", { images: 1, objects: 0 })).used_micro, 0);
+  assert.equal(await balanceMicro(token), before - 4_000);
+});
+
+test("agent-guided annotate with zero objects refunds the included discovery and nets $0", async () => {
+  const { token } = await account("guided-zero", 10_000);
+  const before = await balanceMicro(token);
+  const discovery = await guidedDiscovery(token, "guided-zero-disc");
+  assert.equal(await balanceMicro(token), before - 250_000, "fee settled at discovery completion");
+  const { data: annotate, status } = await annotateFrom(token, "guided-zero-ann", discovery);
+  assert.equal(status, 201, JSON.stringify(annotate));
+  assert.equal((await start(token, annotate.id)).data.state, "queued");
+  await call(`/internal/jobs/${annotate.id}/done`, { method: "POST", token: lastJob.secret,
+    json: { report: { images: 1, objects: 0, objects_per_class: { bus: 0 }, failures: [] } } });
+  const view = (await call(`/v1/jobs/${annotate.id}`, { token })).data;
+  assert.equal(view.state, "completed");
+  assert.equal(view.used_micro, 0);
+  assert.equal(await balanceMicro(token), before,
+    "empty dataset plus refunded discovery: the whole flow nets $0");
+});

@@ -125,7 +125,8 @@ spending. If the user already authorized this disclosure, do not ask again.
 
 `spyglass estimate <input> --objects "a,b" --format <project-format> --frames <frame-cap> --json` uploads nothing and
 returns the most dollars the job can cost (video $0.10/min at 1 FPS, images $2 per 1,000;
-you pay only for processed frames). After a discovery, `spyglass estimate --discovery-id <job>
+you pay only for processed frames, and an annotation that finds zero objects in the whole
+dataset settles at $0 with the dataset and report still delivered). After a discovery, `spyglass estimate --discovery-id <job>
 --objects "a,b" --json` prices the agent-guided annotate leg with no input. With `--objects auto` it returns `max_cost_usd`, the amount to
 authorize for the whole run, and `net_max_cost_usd`, the net maximum with
 discovery included. Present the final cost, the upfront amount and the temporarily required balance from the
@@ -264,7 +265,12 @@ Read `report.json` in the output and summarize honestly: images produced, detect
 classes with zero detections, failures. Annotations are model output (SAM 3), not human
 reviewed; no detection does not prove an object is absent. If a class came back empty, say so
 and suggest the likely cause (name too specific, object absent, frames too sparse) instead of
-silently delivering a dataset missing a class.
+silently delivering a dataset missing a class. If the whole dataset has zero objects, the
+annotation settles at $0 and the dataset and report are still delivered (a linked included
+discovery is refunded as usual, so an auto or agent-guided run nets $0); negative images
+inside a dataset that found something charge normally. The estimated maximum is still
+reserved up front and released in full for an empty dataset, and its produced frames still
+count toward usage caps.
 
 Inspect the actual export as well: check and, where needed, remap the class map and IDs against the intended taxonomy before delivery,
 the format and task against the training pipeline, and representative images and annotations

@@ -22,6 +22,11 @@ individual invite may grant a different amount).
   costs more than that ceiling.
 - A job that fails costs $0. A job is never charged twice: running the same
   `annotate` command again resumes the same job.
+- An annotation that finds zero objects in the whole dataset also costs
+  $0, and the dataset and report are still delivered. Negative images
+  inside a dataset that found something charge normally; the produced
+  frames still count toward usage caps, and the estimated maximum is
+  still reserved up front and released in full for an empty dataset.
 - One job currently takes at most 2,000 frames, so at 1 FPS a single job
   covers about 33 minutes of video. Split longer footage across jobs for now.
 

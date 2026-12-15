@@ -825,7 +825,7 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
       return Response.json({ ok: true });
     }
     if (kind === "done" && method === "POST") {
-      const result = await body<{ report?: { images: number; sampled_frames?: number; produced?: { video_frames?: number; images?: number }; kind?: string; concepts?: Array<Record<string, unknown>> }; error?: string; progress?: unknown }>(request);
+      const result = await body<{ report?: { images: number; objects?: number; sampled_frames?: number; produced?: { video_frames?: number; images?: number }; kind?: string; concepts?: Array<Record<string, unknown>> }; error?: string; progress?: unknown }>(request);
       const last = parseProgress(result.progress);
       // Cosmetic: the results are already uploaded, and the runner does not send `done` twice.
       if (last) await saveProgress(env, job, last).catch((error) => console.error("Could not save final progress:", job.id, String(error)));
@@ -844,11 +844,22 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
         // Settlement: discovery settles the flat fee only when it found
         // something (refunded by finish when a linked annotate job
         // completes); an empty discovery is free — never pay for no
-        // result. Annotate pays for produced
-        // frames/images only.
+        // result. Annotate pays for produced frames/images only, and a
+        // dataset with zero objects in total is free by the same rule:
+        // the dataset and report are still delivered, negative images
+        // inside a dataset that found something still charge normally,
+        // and the produced units still count toward the usage caps, so
+        // free empty runs cannot farm GPU past the existing limits.
+        // Only an explicit objects: 0 settles free; a report without the
+        // field is incomplete, not proof of an empty dataset, and
+        // charges as before. A linked included discovery is refunded by
+        // finish on completion regardless, so an empty auto/agent-guided
+        // run nets $0 end to end.
         // A job reserved in historical credits settles in credits as before.
         const config2 = config;
-        const spent = job.unit !== "micro_usd"
+        const emptyDataset = config2.kind === "annotate" && result.report.objects === 0;
+        const spent = emptyDataset ? 0
+          : job.unit !== "micro_usd"
           ? (config2.kind === "discover"
               // Historical tariff: 10 credits per sampled frame. New reports
               // carry sampled_frames; pre-migration reports already folded

@@ -20,10 +20,15 @@ All amounts are in US dollars (USD). The API accounts in microdollars
 | Object discovery with `annotate --objects auto` | Included, via a $0.25 hold that is refunded (one exception below) | up to 20 sampled frames, within a per-account daily cap on included discovery | 250,000 hold; 0 net when refunded |
 | `spyglass discover` | Included by default via a $0.25 upfront fee refunded when an annotate from its `discovery_id` settles; `--standalone` or abandoning it pays $0.25 flat when it finds objects; $0 when it finds nothing | per execution, any number of sampled frames up to 20 | 250,000 upfront; 0 net when refunded or empty |
 | Failed, cancelled or timed-out job | $0 for the job itself | per job | 0 (discovery-hold exception below) |
+| Annotation that finds zero objects in the whole dataset | $0 — the dataset and report are still delivered | per job | 0 |
 
 Video density scales linearly: 2 FPS is $0.20 per minute, 0.5 FPS is $0.05
 per minute. You pay only for processed frames/images that are actually
-produced.
+produced. If an annotation finds **zero objects in the whole dataset**, it
+settles at $0 and the dataset and report are still delivered; negative
+images inside a dataset that found something charge normally, and the
+produced frames still count toward usage caps. The estimated maximum is
+still reserved up front and released in full when the dataset is empty.
 
 Cancelling a job costs $0 in any state — uploading, queued or processing —
 and its own reservation is released in full. Frames of a job cancelled after
@@ -71,8 +76,10 @@ after queueing (queued or processing).
    take, so authorisation must cover the temporarily required total, not
    only the final cost.
 5. **Actual (settled) cost** — what you finally pay: only the frames/images
-   actually produced, at the unit prices above. The unused part of the
-   reservation is released. A job that fails, is cancelled or times out
+   actually produced, at the unit prices above, unless the annotation finds
+   zero objects in the whole dataset, which settles at $0 with the dataset
+   and report still delivered. The unused part of the reservation is
+   released. A job that fails, is cancelled or times out
    settles at $0 for itself, subject to the discovery-hold exception above.
 
 ## The server is the price authority

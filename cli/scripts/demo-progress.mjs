@@ -23,7 +23,9 @@ function at(scenario, kind, t) {
   const stage = kind === "discover" ? "discovering" : "labeling";
   const report = (processed, failed = 0, name = stage) => ({ stage: name, frames_total: total, frames_processed: processed,
     frames_labeled: processed - failed, frames_failed: failed });
-  const queued = scenario === "queued" ? 10 : 2;
+  // 4 s of timeline: at the tests' 6x speed that is a ~0.67 s real window for
+  // a poll to catch "queued", so a loaded runner cannot skip the state.
+  const queued = scenario === "queued" ? 10 : 4;
   if (t < queued) return { state: "queued" };
   if (t < queued + 2) return { state: "processing", progress: { stage: "extracting", frames_total: null, frames_processed: 0, frames_labeled: 0, frames_failed: 0 } };
   let run = t - queued - 2;

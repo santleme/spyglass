@@ -224,3 +224,28 @@ test("no docs surface contradicts empty-discovery or cancel pricing", () => {
     assert.match(flat(page), /\$0 (if|when) it finds nothing/, `${page} states the $0.25 discovery price without the empty-is-free exception`);
   }
 });
+
+test("zero-object datasets settle at $0 on every surface that states settlement", () => {
+  // Same semantic-rule guard as empty discovery: an annotation that finds
+  // zero objects in the whole dataset settles at $0 (dataset and report
+  // still delivered). This guard pins the surfaces that carry the rule in
+  // this change so none of them can silently drop it.
+  const rule = /zero objects in the whole dataset[^.]*\$0|zero objects[^.]*settles at \$0|datasets with zero objects are free/;
+  for (const page of [
+    "public/skill.md",
+    "cli/SKILL.md",
+    "cli/README.md",
+    "public/docs/concepts.md",
+    "public/pricing.md",
+    "src/components/cost-estimator.tsx",
+  ]) {
+    assert.match(flat(page), rule, `${page} does not state that a zero-object dataset settles at $0`);
+  }
+  // The machine-readable API description enumerates what settles at 0; the
+  // enumeration must include the zero-object annotation, not only failures.
+  const openapi = flat("public/openapi.json");
+  assert.match(openapi, /zero objects in the whole dataset also settles at 0/);
+  assert.match(openapi, /annotations that find zero objects in the whole dataset, settle at 0/);
+  // produced counts set the charge only when something was found.
+  assert.match(flat("public/docs/dataset-generation.md"), /unless the dataset has zero objects, which settles at \$0/);
+});
