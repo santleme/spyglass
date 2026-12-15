@@ -62,6 +62,7 @@ seconds_inference           time spent in SAM 3
 device                      the hardware that ran SAM 3
 limitations                 what the run cannot tell you
 produced                    video frames and still images produced, which set the charge
+                            unless the dataset has zero objects, which settles at $0
 split                       the split state: unsplit, not evaluation-ready, images per source
 concept_batching            optional: how the object names were grouped for SAM 3
 ```

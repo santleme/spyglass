@@ -76,8 +76,10 @@ after queueing (queued or processing).
    take, so authorisation must cover the temporarily required total, not
    only the final cost.
 5. **Actual (settled) cost** — what you finally pay: only the frames/images
-   actually produced, at the unit prices above. The unused part of the
-   reservation is released. A job that fails, is cancelled or times out
+   actually produced, at the unit prices above, unless the annotation finds
+   zero objects in the whole dataset, which settles at $0 with the dataset
+   and report still delivered. The unused part of the reservation is
+   released. A job that fails, is cancelled or times out
    settles at $0 for itself, subject to the discovery-hold exception above.
 
 ## The server is the price authority
