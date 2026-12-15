@@ -489,6 +489,66 @@ test("retention removes terminal job metadata even after a prolonged cron outage
   assert.equal((await call("/v1/balance", { token })).data.balance_micro, before, "billing ledger is retained");
 });
 
+test("queue timeouts are per kind: discover 30 minutes, annotate 75", async () => {
+  const { token } = await account("queue-limits", 1000);
+  const aged = (id, minutes) =>
+    sql(`UPDATE jobs SET updated_at = ${Math.floor(Date.now() / 1000) - minutes * 60} WHERE id = '${id}'`);
+  const view = async (id) => (await call(`/v1/jobs/${id}`, { token })).data;
+
+  // A discover job queued past 30 minutes times out, uncharged.
+  const { data: discover } = await create(token, "queue-discover",
+    { kind: "discover", max_cost_micro: 250_000 });
+  await upload(token, discover.id);
+  assert.equal((await start(token, discover.id)).data.state, "queued");
+  aged(discover.id, 31);
+  const discoverView = await view(discover.id);
+  assert.equal(discoverView.state, "failed");
+  assert.equal(discoverView.error, "Timed out. Nothing was charged.");
+  assert.equal(discoverView.used_micro, 0);
+
+  // An annotate job queued 31 minutes is still waiting; past 75 it times out.
+  const { data: annotate } = await create(token, "queue-annotate");
+  await upload(token, annotate.id);
+  assert.equal((await start(token, annotate.id)).data.state, "queued");
+  aged(annotate.id, 31);
+  assert.equal((await view(annotate.id)).state, "queued", "annotate queue limit is 75 minutes, not 30");
+  aged(annotate.id, 76);
+  const annotateView = await view(annotate.id);
+  assert.equal(annotateView.state, "failed");
+  assert.equal(annotateView.error, "Timed out. Nothing was charged.");
+  assert.equal(annotateView.used_micro, 0);
+
+  // The scheduled sweep respects the same per-kind limits: a discover job
+  // queued 31 minutes is timed out by the sweep itself (no read first) and
+  // its stranded multipart upload is aborted, while an annotate job queued
+  // 31 minutes keeps its state and its upload.
+  const uploads = (id) => {
+    const run = spawnSync(process.execPath,
+      [fileURLToPath(new URL("../node_modules/wrangler/bin/wrangler.js", import.meta.url)),
+        "d1", "execute", "spyglass", "--local", "--json",
+        "--command", `SELECT COUNT(*) AS n FROM multipart_uploads WHERE job_id = '${id}'`],
+      { cwd: fileURLToPath(new URL("..", import.meta.url)), encoding: "utf8" });
+    assert.equal(run.status, 0, run.stderr);
+    return JSON.parse(run.stdout)[0].results[0].n;
+  };
+  const stranded = async (key, extra) => {
+    const { data: job } = await create(token, key,
+      { files: [{ name: "video.mp4", size: 50 * 1024 ** 2 + 1 }], frames: 1, ...extra });
+    const started = await call(`/v1/jobs/${job.id}/files/video.mp4`, { method: "POST", token, json: {} });
+    assert.ok(started.data.upload_id);
+    sql(`UPDATE jobs SET state = 'queued', updated_at = ${Math.floor(Date.now() / 1000) - 31 * 60} WHERE id = '${job.id}'`);
+    assert.equal(uploads(job.id), 1);
+    return job;
+  };
+  const strandedDiscover = await stranded("queue-stranded-discover", { kind: "discover", max_cost_micro: 250_000 });
+  const strandedAnnotate = await stranded("queue-stranded-annotate", {});
+  assert.equal((await fetch(`${API}/cdn-cgi/local/scheduled`)).status, 200);
+  assert.equal(uploads(strandedDiscover.id), 0, "discover upload stranded past its 30-minute queue limit is aborted");
+  assert.equal(uploads(strandedAnnotate.id), 1, "annotate upload queued 31 minutes is inside its 75-minute limit");
+  assert.equal((await view(strandedDiscover.id)).state, "failed");
+  assert.equal((await view(strandedAnnotate.id)).state, "queued");
+});
+
 test("a failed activation keeps neither the grant nor the link, and the same ref then works", async () => {
   const email = `atomic-${run}@example.com`, ref = `atomic-b-${run}`;
   const first = (await issue(email, `atomic-a-${run}`, 5)).data;

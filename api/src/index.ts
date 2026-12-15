@@ -43,7 +43,11 @@ const MEDIA = /\.(jpe?g|png|webp|bmp|mp4|mov|mkv|webm|avi)$/i;
 const RETENTION = 24 * 3600;
 const STUCK = 45 * 60; // uploading with no progress
 const PROCESSING_LIMIT = 75 * 60; // runner timeout is 60 minutes; allow result delivery after it
-const QUEUE_LIMIT = 4 * 3600; // jobs run one at a time, so waiting can be long
+// Initial per-kind queue limits, to be revised from production telemetry;
+// they are not measured optima. A discover job is short and blocks the
+// annotate that follows it, so it gives up sooner than an annotate job.
+const DISCOVER_QUEUE_LIMIT = 30 * 60;
+const ANNOTATE_QUEUE_LIMIT = 75 * 60;
 
 type FileSpec = { name: string; size: number };
 type Config = { kind: "annotate" | "discover"; objects: string[]; format: string; frames: number; dedup: number | null; interval: number | null; included?: boolean; images?: number; included_discovery_job?: string; discovery_refund_micro?: number; asset_job?: string };
@@ -408,8 +412,14 @@ async function discoveryState(env: Env, job: Job, discovery: Candidate[]) {
   };
 }
 
+/** Queue limit for a job's kind. Anything that is not a discover job gets
+ *  the annotate limit, matching the CASE in the scheduled stranded-upload
+ *  sweep below. */
+const queueLimit = (job: Job) =>
+  (JSON.parse(job.config) as Config).kind === "discover" ? DISCOVER_QUEUE_LIMIT : ANNOTATE_QUEUE_LIMIT;
+
 async function reconcile(env: Env, job: Job) {
-  if (["uploading", "queued", "processing"].includes(job.state) && now() - job.updated_at > (job.state === "queued" ? QUEUE_LIMIT : job.state === "processing" ? PROCESSING_LIMIT : STUCK)) {
+  if (["uploading", "queued", "processing"].includes(job.state) && now() - job.updated_at > (job.state === "queued" ? queueLimit(job) : job.state === "processing" ? PROCESSING_LIMIT : STUCK)) {
     await finish(env, job, "failed", 0, { error: "Timed out. Nothing was charged." });
     return (await env.DB.prepare("SELECT * FROM jobs WHERE id = ?").bind(job.id).first<Job>())!;
   }
@@ -1278,10 +1288,15 @@ export default {
     }
   },
   async scheduled(_event, env) {
-    const stuck = await env.DB.prepare("SELECT * FROM jobs WHERE state IN ('uploading','queued','processing') AND updated_at < ?").bind(now() - STUCK).all<Job>();
+    // The pre-filter must reach the shortest limit reconcile enforces
+    // (discover queue, 30 min), or the sweep would miss those jobs and only
+    // a read would time them out. reconcile applies the exact per-state,
+    // per-kind limit to each candidate.
+    const stuck = await env.DB.prepare("SELECT * FROM jobs WHERE state IN ('uploading','queued','processing') AND updated_at < ?")
+      .bind(now() - Math.min(STUCK, DISCOVER_QUEUE_LIMIT, ANNOTATE_QUEUE_LIMIT, PROCESSING_LIMIT)).all<Job>();
     for (const job of stuck.results) await reconcile(env, job);
-    const stranded = await env.DB.prepare("SELECT DISTINCT m.job_id AS id FROM multipart_uploads m JOIN jobs j ON j.id = m.job_id WHERE j.state IN ('completed','failed','cancelled') OR (j.state IN ('uploading','processing') AND j.updated_at < ?) OR (j.state = 'queued' AND j.updated_at < ?) LIMIT 100")
-      .bind(now() - STUCK, now() - QUEUE_LIMIT).all<{ id: string }>();
+    const stranded = await env.DB.prepare("SELECT DISTINCT m.job_id AS id FROM multipart_uploads m JOIN jobs j ON j.id = m.job_id WHERE j.state IN ('completed','failed','cancelled') OR (j.state IN ('uploading','processing') AND j.updated_at < ?) OR (j.state = 'queued' AND j.updated_at < CASE WHEN json_extract(j.config, '$.kind') = 'discover' THEN ? ELSE ? END) LIMIT 100")
+      .bind(now() - STUCK, now() - DISCOVER_QUEUE_LIMIT, now() - ANNOTATE_QUEUE_LIMIT).all<{ id: string }>();
     // Retry aborts without deleting a completed job's retained results just because one abort failed.
     for (const job of stranded.results) await abortMultipartUploads(env, `${job.id}/`);
     // Process a bounded batch every tick. Do not put an upper age bound here: after

@@ -60,4 +60,4 @@ Finished job metadata and result files are removed after about 24 hours; the bil
 
 ## Stopped jobs
 
-The server marks a job `failed` when it stays queued for more than 4 hours, makes no upload progress for 45 minutes, or is processing with no progress for 75 minutes. The job gets with the message `Timed out. Nothing was charged.`
+The server marks a job `failed` when it stays queued for more than 30 minutes (discover) or 75 minutes (annotate), makes no upload progress for 45 minutes, or is processing with no progress for 75 minutes. The job gets with the message `Timed out. Nothing was charged.`
