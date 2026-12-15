@@ -18,6 +18,7 @@ This page lists the limits of a job and the errors you can get back.
 | Processing with no progress | 75 minutes |
 | Result file downloads per minute | 5,000 |
 | Requests per minute per account | 600 |
+| Included discoveries per account | 10 per rolling 24 hours |
 | Time a job may wait in the queue | 4 hours |
 | Results kept after completion | 24 hours |
 | Size of one upload part | 50 MB |
@@ -70,7 +71,7 @@ The error body repeats the wait as `error.retry_after_seconds`, for clients that
 | `error.reason` | Meaning and fix |
 |---|---|
 | `active_jobs` | 4 jobs are already active. Wait for one to finish, or cancel one with `POST /v1/jobs/:id/cancel`. |
-| `discovery_quota` | The daily discovery quota for this account is used up. It is a rolling 24-hour window, so capacity returns gradually. |
+| `discovery_quota` | The included-discovery quota for this account is used up: 10 included discoveries per rolling 24 hours, so capacity returns gradually. |
 | `daily_cap` | The account's daily usage limit is used up. It is a rolling 24-hour window, so capacity returns gradually. |
 | `monthly_cap` | The account's monthly usage limit is used up. It is a rolling 30-day window. |
 | `service_budget` | The service-wide budget is used up for now. Try again later. |
@@ -95,6 +96,6 @@ A job that fails has `state: failed` and an `error` message. Two messages come f
 | A missing or invalid option (`usage` in JSON) | 2 | Run the command with `--help`. |
 | `Output directory is not empty` | 2 | Choose a new `--output` folder. |
 | `The link must point straight at an image or video file` | 2 | Use a direct link to the media file. |
-| `Still running. Check later: spyglass status <job>` | 5 | Run `status` later. |
+| `Still running remotely; local wait timed out after … Resume: <exact command>` | 5 | Re-run the exact command after `Resume:`; for the discovery leg of `--objects auto` that is the same annotate command, never `download` on the discovery job. |
 
 See [Troubleshooting](/docs/troubleshooting) for more.

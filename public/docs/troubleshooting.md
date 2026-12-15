@@ -61,10 +61,10 @@ Exit code `1`. Wait until one of your jobs completes, or cancel one with `spygla
 ## Still running
 
 ```text
-Still running. Check later: spyglass status <job>
+Still running remotely; local wait timed out after 90 minute(s), the job was not cancelled and nothing was charged twice. Resume: <exact command> Check it any time: spyglass status <job>
 ```
 
-Exit code `5`. The job is not finished. Run `spyglass status <job>` later, then `spyglass download <job>`.
+Exit code `5`. The job is not finished and was not cancelled; only the local wait gave up. Re-run the exact command named after `Resume:` — for the discovery leg of `--objects auto` that is the same annotate command, never `spyglass download` on the discovery job, which has no dataset. `SPYGLASS_WAIT_MINUTES` changes the local wait (default 90).
 
 ## Results were deleted
 

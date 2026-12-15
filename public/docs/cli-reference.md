@@ -290,9 +290,9 @@ Example values, a job still running after the 90-minute wait (exit 5):
 {
   "error": {
     "code": "still_running",
-    "message": "Still running. Check later: spyglass status job_4f1c9a2b7d3e4f5a8b9c0d1e2f3a4b5c",
-    "hint": "The job is still running; do not start a duplicate.",
-    "next": "spyglass download job_4f1c9a2b7d3e4f5a8b9c0d1e2f3a4b5c"
+    "message": "Still running remotely; local wait timed out after 90 minute(s), the job was not cancelled and nothing was charged twice. Resume: re-run the same annotate command (same --max-cost and --output) to resume this annotation, or download it when done. Check it any time: spyglass status job_4f1c9a2b7d3e4f5a8b9c0d1e2f3a4b5c",
+    "hint": "The job is still running; do not start a duplicate. Re-run the same command to resume it.",
+    "next": "spyglass status <job>"
   },
   "job": "job_4f1c9a2b7d3e4f5a8b9c0d1e2f3a4b5c"
 }

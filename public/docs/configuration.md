@@ -8,6 +8,8 @@ The CLI reads its settings from environment variables and one config file.
 |---|---|
 | `SPYGLASS_API` | The API address. Must use `https`, except for `localhost` and `127.0.0.1`. |
 | `SPYGLASS_TOKEN` | The token to use. Takes precedence over the saved token. |
+| `SPYGLASS_WAIT_MINUTES` | How long one command waits locally for a job leg before exiting `5` (still running). Default `90`. It never changes server-side limits; re-running the same command resumes the job. Set it below your own harness timeout if you drive the CLI from an agent. |
+| `SPYGLASS_PROGRESS` | Progress display mode on stderr: `auto` (default), `full`, `compact`, `plain`, `json` or `none`. Same as `--progress`. |
 | `XDG_CONFIG_HOME` | Changes the folder of the config file. Default: `~/.config`. |
 
 ## The config file
