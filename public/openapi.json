@@ -198,6 +198,52 @@
         ]
       }
     },
+    "/v1/discoveries/{job_id}": {
+      "get": {
+        "description": "Recovery alias for a discover job: re-read its candidates, suggestion, reusability and expiry by `discovery_id`, for example after a lost discover response. Answers 404 when the id is not your discover job or its inputs were already purged. The same fields also appear on `GET /v1/jobs/{id}` for discover jobs.",
+        "operationId": "getDiscovery",
+        "parameters": [
+          {
+            "description": "Discovery id (`discovery_id`) returned by the discover job.",
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "pattern": "^job_\\w+$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            },
+            "description": "The discovery job, with its candidates."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        },
+        "summary": "Re-read a discovery's candidates by discovery_id",
+        "tags": [
+          "Jobs"
+        ]
+      }
+    },
     "/v1/jobs": {
       "get": {
         "description": "Without parameters, returns the 20 most recent jobs. With `active=1`, returns up to 100 jobs still uploading, queued or processing. With `request_key`, returns the job created with that idempotency key (or `null`) without creating anything.",
@@ -1034,6 +1080,70 @@
         ],
         "type": "object"
       },
+      "DiscoveryCandidate": {
+        "description": "One concept a discovery found, with the evidence behind it. Present on discover jobs only.",
+        "properties": {
+          "aliases": {
+            "description": "Other names the captioner used for this concept.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "categories": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "Frame counts by coarse category, when classified.",
+            "type": "object"
+          },
+          "example_phrases": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "frames_seen": {
+            "description": "Sampled frames this concept appeared in.",
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "verified": {
+            "description": "Whether the verifier confirmed the concept; null when unverified.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "warnings": {
+            "description": "Sanity warnings on this name (for example part terms or contained duplicates); empty when clean.",
+            "items": {
+              "enum": [
+                "meta_or_stuff_term",
+                "part_term",
+                "contains_digit",
+                "fragment",
+                "unverified",
+                "contained_duplicate"
+              ],
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "name",
+          "aliases",
+          "categories",
+          "frames_seen",
+          "example_phrases",
+          "verified",
+          "warnings"
+        ],
+        "type": "object"
+      },
       "Estimate": {
         "properties": {
           "affordable": {
@@ -1049,8 +1159,20 @@
           "breakdown": {
             "$ref": "#/components/schemas/EstimateBreakdown"
           },
+          "budget": {
+            "$ref": "#/components/schemas/EstimateBudget"
+          },
           "config": {
             "$ref": "#/components/schemas/JobConfig"
+          },
+          "discovery_id": {
+            "description": "Echoed when the estimate was priced from a `discovery_id`.",
+            "pattern": "^job_\\w+$",
+            "type": "string"
+          },
+          "discovery_included": {
+            "description": "With `discovery_id`: whether that discovery was included, so its fee is refunded when the annotate settles.",
+            "type": "boolean"
           },
           "max_cost_micro": {
             "description": "Most this job can cost, in microdollars. Authorize at least this as `max_cost_micro` to create it.",
@@ -1064,14 +1186,82 @@
           }
         },
         "required": [
-          "max_cost_micro",
-          "max_cost_usd",
+          "affordable",
           "balance_micro",
           "balance_usd",
-          "affordable",
-          "pricing",
           "breakdown",
-          "config"
+          "budget",
+          "config",
+          "max_cost_micro",
+          "max_cost_usd",
+          "pricing"
+        ],
+        "type": "object"
+      },
+      "EstimateBudget": {
+        "description": "The money for the whole flow, kept separate: what is taken upfront, what may be refunded and under which condition, the final cost, and the balance temporarily required before any refund lands.",
+        "properties": {
+          "conditional_refund_micro": {
+            "type": "integer"
+          },
+          "conditional_refund_usd": {
+            "type": "number"
+          },
+          "final_cost_if_abandoned_micro": {
+            "description": "Discover estimates: final cost if no annotate follows.",
+            "type": "integer"
+          },
+          "final_cost_if_annotated_micro": {
+            "description": "Discover estimates: final cost if a linked annotate settles in time.",
+            "type": "integer"
+          },
+          "final_cost_micro": {
+            "description": "Final cost in microdollars; null on an included discovery estimate, where it depends on whether the annotate follows.",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "final_cost_usd": {
+            "type": "number"
+          },
+          "note": {
+            "type": "string"
+          },
+          "refund_condition": {
+            "description": "When the conditional refund is paid, in words.",
+            "type": "string"
+          },
+          "temporarily_required_balance_micro": {
+            "description": "Balance that must be available upfront, before any refund.",
+            "type": "integer"
+          },
+          "temporarily_required_balance_usd": {
+            "type": "number"
+          },
+          "total_temporarily_required_balance_micro": {
+            "description": "Annotate estimates linked to a discovery: this leg plus the discovery fee already paid, until the refund lands.",
+            "type": "integer"
+          },
+          "total_temporarily_required_balance_usd": {
+            "type": "number"
+          },
+          "upfront_micro": {
+            "type": "integer"
+          },
+          "upfront_usd": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "upfront_micro",
+          "upfront_usd",
+          "conditional_refund_micro",
+          "conditional_refund_usd",
+          "refund_condition",
+          "final_cost_micro",
+          "temporarily_required_balance_micro",
+          "temporarily_required_balance_usd"
         ],
         "type": "object"
       },
@@ -1126,12 +1316,24 @@
       },
       "Job": {
         "properties": {
+          "candidates": {
+            "description": "Discover jobs: structured concepts found, with evidence.",
+            "items": {
+              "$ref": "#/components/schemas/DiscoveryCandidate"
+            },
+            "type": "array"
+          },
           "config": {
             "$ref": "#/components/schemas/JobConfig"
           },
           "created_at": {
             "description": "Unix time in seconds.",
             "type": "integer"
+          },
+          "discovery_id": {
+            "description": "Discover jobs: this job's id, the handle an agent-guided annotate sends back.",
+            "pattern": "^job_\\w+$",
+            "type": "string"
           },
           "error": {
             "description": "Why the job failed, when it did.",
@@ -1140,9 +1342,35 @@
               "null"
             ]
           },
+          "experimental_suggestion": {
+            "description": "Discover jobs: experimental warnings-first ordering of candidate names, for comparison only; it does not replace `suggested`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "experimental_suggestion_note": {
+            "type": "string"
+          },
+          "expires_at": {
+            "description": "Discover jobs: unix time when authorisation to start a new annotate from this discovery ends, 24 hours after creation.",
+            "type": "integer"
+          },
           "id": {
             "pattern": "^job_\\w+$",
             "type": "string"
+          },
+          "linked_annotate_job_id": {
+            "description": "Discover jobs: the live or completed annotate job this discovery already backs, or null.",
+            "pattern": "^job_\\w+$",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "max_classes": {
+            "description": "Discover jobs: most object names one annotate job accepts.",
+            "type": "integer"
           },
           "progress": {
             "$ref": "#/components/schemas/JobProgress"
@@ -1166,6 +1394,25 @@
           "reserved_usd": {
             "type": "number"
           },
+          "reusable": {
+            "description": "Discover jobs: whether this discovery can still back an annotate job.",
+            "type": "boolean"
+          },
+          "reusable_unavailable_reason": {
+            "description": "Discover jobs: why not, when `reusable` is false.",
+            "enum": [
+              "purged",
+              "not_completed",
+              "linked_annotate_completed",
+              "linked_annotate_active",
+              "expired",
+              null
+            ],
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "state": {
             "enum": [
               "uploading",
@@ -1176,6 +1423,13 @@
               "cancelled"
             ],
             "type": "string"
+          },
+          "suggested": {
+            "description": "Discover jobs: suggested class names, most-seen first, at most `max_classes`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "unit": {
             "description": "`micro_usd` for current jobs; historical jobs may carry their original unit, with `reserved`/`used` instead of the `_micro` fields.",
@@ -1224,6 +1478,11 @@
       "JobConfig": {
         "description": "The normalized plan the server stored for the job. Fields that do not apply to the job kind are absent or null; for an expired job kept only as an idempotency record, this is an empty object.",
         "properties": {
+          "asset_job": {
+            "description": "Agent-guided annotate only: id of the discovery job whose stored inputs this job reads.",
+            "pattern": "^job_\\w+$",
+            "type": "string"
+          },
           "dedup": {
             "type": [
               "number",
@@ -1470,7 +1729,7 @@
         "type": "object"
       },
       "PlanRequest": {
-        "description": "What to label. An `annotate` job labels the named `objects`; a `discover` job samples frames and reports the concepts it finds, ignoring `objects`, `format`, `dedup` and `interval`. Total declared size is at most 2 GiB.",
+        "description": "What to label. An `annotate` job labels the named `objects`; a `discover` job samples frames and reports the concepts it finds, ignoring `objects`, `format`, `dedup` and `interval`. Agent-guided annotate instead sends `discovery_id` with no `files`, reusing that discovery's stored inputs. Total declared size is at most 2 GiB.",
         "properties": {
           "dedup": {
             "description": "Annotate only: near-duplicate frame threshold; null or omitted disables it.",
@@ -1479,6 +1738,11 @@
               "number",
               "null"
             ]
+          },
+          "discovery_id": {
+            "description": "Annotate only, instead of `files`: id of your completed discovery from the last 24 hours. The annotate reuses its stored inputs (no re-upload) and links it, so an included discovery's fee is refunded when this job finishes. One discovery backs one live or completed annotate job.",
+            "pattern": "^job_\\w+$",
+            "type": "string"
           },
           "files": {
             "items": {
@@ -1546,10 +1810,25 @@
             "uniqueItems": true
           }
         },
-        "required": [
-          "files"
+        "type": "object",
+        "anyOf": [
+          {
+            "required": [
+              "files"
+            ]
+          },
+          {
+            "required": [
+              "discovery_id"
+            ]
+          }
         ],
-        "type": "object"
+        "not": {
+          "required": [
+            "files",
+            "discovery_id"
+          ]
+        }
       },
       "Pricing": {
         "description": "The server's current pricing, returned verbatim. Read prices from here; do not hard-code them.",

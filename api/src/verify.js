@@ -7,6 +7,13 @@
  * present ones mostly above 0.77, so 0.05 separates them with a wide margin.
  * Verification never fails the job: no AI binding or any error leaves the
  * concept in place with verified: null.
+ *
+ * A dropped concept is preserved in report.evidence.verifier_rejections
+ * (phase 0 of the evidence contract): the concept as it was, the reason,
+ * the threshold and every checked frame's probability. The rejection used
+ * to be silent — the concept vanished with no score kept anywhere. The
+ * evidence block is internal: the API strips it from public surfaces and
+ * it is purged with the report.
  */
 
 const AMBIGUOUS_HEADS = new Set([
@@ -17,6 +24,9 @@ const AMBIGUOUS_HEADS = new Set([
 const THRESHOLD = 0.05;
 const MAX_VERIFIED = 20;
 const MAX_FRAMES_PER_CONCEPT = 3;
+// Matches the engine's evidence budget (discover.EVIDENCE_MAX_BYTES);
+// chars here, bytes there — same order, both declared in degradation.
+const EVIDENCE_MAX_CHARS = 512 * 1024;
 
 export function isAmbiguous(concept) {
   const categories = concept.categories ?? {};
@@ -58,6 +68,7 @@ export async function verifyConcepts(ai, report, readFrame) {
       checked: 0,
       negatives: 0,
       present: false,
+      checks: [],
     }));
 
   for (let round = 0; round < MAX_FRAMES_PER_CONCEPT; round++) {
@@ -91,6 +102,7 @@ export async function verifyConcepts(ai, report, readFrame) {
           const probability = typeof answer === "number" ? answer : answer?.noul;
           if (typeof probability !== "number") return;
           entry.checked += 1;
+          entry.checks.push({ frame, probability });
           if (probability < THRESHOLD) entry.negatives += 1;
           else entry.present = true;
         });
@@ -101,15 +113,66 @@ export async function verifyConcepts(ai, report, readFrame) {
   }
 
   const absent = new Set();
+  const rejections = [];
   for (const entry of ambiguous) {
     if (entry.present) entry.concept.verified = true;
     // Drop only on a complete negative: every associated frame was checked
     // and none contained the concept. A cap- or error-truncated check is
     // inconclusive, so the concept stays unverified.
     else if (entry.checked > 0 && entry.negatives === entry.checked
-        && entry.checked === entry.candidates.length)
+        && entry.checked === entry.candidates.length) {
       absent.add(entry.concept);
+      const { verified: _verified, ...concept } = entry.concept;
+      rejections.push({
+        concept,
+        reason: "absent_in_all_checked_frames",
+        threshold: THRESHOLD,
+        candidate_frames: entry.candidates,
+        checks: entry.checks,
+      });
+    }
   }
   report.concepts = concepts.filter((concept) => !absent.has(concept));
+  if (rejections.length) {
+    // Preserve what did not survive, next to the engine's evidence. An
+    // older engine report without an evidence block gets a minimal one so
+    // a rejection is never lost for lack of the vehicle. Preservation is
+    // best-effort like the preview: a failure or size overflow here
+    // degrades the evidence block (declared), never the paid delivery —
+    // the concepts above are already final either way.
+    try {
+      if (!report.evidence || typeof report.evidence !== "object"
+          || Array.isArray(report.evidence))
+        report.evidence = { version: 1, verifier_rejections: [] };
+      if (!Array.isArray(report.evidence.verifier_rejections))
+        report.evidence.verifier_rejections = [];
+      report.evidence.verifier_rejections.push(...rejections);
+      if (JSON.stringify(report.evidence).length > EVIDENCE_MAX_CHARS) {
+        for (const frame of report.evidence.frames ?? []) {
+          if (frame && frame.raw_caption != null) {
+            frame.raw_caption = null;
+            frame.raw_caption_truncated = true;
+          }
+        }
+        report.evidence.degradation = {
+          reason: "evidence_size_budget", dropped: ["raw_caption"],
+          budget_chars: EVIDENCE_MAX_CHARS,
+        };
+      }
+      if (JSON.stringify(report.evidence).length > EVIDENCE_MAX_CHARS) {
+        report.evidence = { version: 1, frames: [], relations: [],
+          verifier_rejections: rejections,
+          degradation: { reason: "evidence_size_budget",
+            dropped: ["frames", "relations"],
+            budget_chars: EVIDENCE_MAX_CHARS } };
+      }
+    } catch {
+      try {
+        report.evidence = { version: 1, verifier_rejections: rejections,
+          degradation: { reason: "evidence_preservation_failed",
+            dropped: ["frames", "relations"] } };
+      } catch { /* delivery stands even if evidence cannot be written */ }
+    }
+  }
   return report;
 }

@@ -232,7 +232,8 @@ ones you chose. Repeating that command unchanged resumes the same job.
 Exit codes: 0 done, 1 failed, 2 usage, 3 not logged in, 4 budget or balance, 5 still running.
 If it exits 5 with explicit object names, resume with `spyglass download <job> --output ./dataset`.
 With `--objects auto`, repeat the same annotate command instead: the job ID in the error can be
-the discovery job, which has no dataset.
+the discovery job, which has no dataset. Set `SPYGLASS_WAIT_MINUTES` below your shell timeout
+to get exit 5 sooner instead of blocking (default 90); it never changes server-side limits.
 If it is interrupted, repeat the same annotate command with every flag unchanged, including
 `--output` and `--max-cost`: it resumes the same job and is not charged twice. Changing a flag,
 or repeating after a failed or cancelled job, starts a new paid job. If the job ID is lost,

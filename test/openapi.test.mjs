@@ -35,6 +35,7 @@ const ALLOWLIST = new Set([
   "post /v1/auth/logout",
   "get /v1/balance",
   "post /v1/estimates",
+  "get /v1/discoveries/{job_id}",
   "post /v1/jobs",
   "get /v1/jobs",
   "get /v1/jobs/{id}",
@@ -145,7 +146,7 @@ test("the spec and the human API reference describe the same operations", () => 
   for (const match of read("public/docs/api-reference.md").matchAll(
     /`(GET|POST|PUT|PATCH|DELETE) (\/[^`\s?]*)/g,
   )) {
-    const route = match[2].replace(/:([a-z]+)/g, "{$1}");
+    const route = match[2].replace(/:([a-z_]+)/g, "{$1}");
     const entry = `${match[1].toLowerCase()} ${route}`;
     if (!bootstrap.has(entry)) documented.add(entry);
   }
@@ -268,6 +269,7 @@ test("each operation documents exactly the error statuses it can return", () => 
     "post /v1/auth/logout": ["401", "429", "500"],
     "get /v1/balance": ["401", "429", "500"],
     "post /v1/estimates": ["400", "401", "429", "500"],
+    "get /v1/discoveries/{job_id}": ["401", "404", "429", "500"],
     "post /v1/jobs": ["400", "401", "402", "409", "410", "429", "500"],
     "get /v1/jobs": ["401", "429", "500"],
     "get /v1/jobs/{id}": ["401", "404", "429", "500"],

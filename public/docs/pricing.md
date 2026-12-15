@@ -36,7 +36,7 @@ You do not have to name the objects. Discovery samples frames from your
 footage and names what is there:
 
 - With `annotate --objects auto`, discovery is included: up to 20 sampled
-  frames, within a per-account daily cap on included discovery. Its $0.25 is
+  frames, within a per-account daily cap of 10 included discoveries per rolling 24 hours. Its $0.25 is
   held up front and refunded when the annotation completes, fails, times out,
   or is cancelled after queueing, so the net cost is then the annotation
   alone; one `--max-cost` authorizes the whole run. The one exception:

@@ -20,7 +20,7 @@ Not yet. Each frame is labeled on its own. See [Known limitations](/docs/known-l
 
 ## What happens to my files?
 
-Files go to private storage and are processed on GPUs. Inputs are deleted after processing. Finished job metadata and result files are removed after about 24 hours; a minimal idempotency record (key and final state, no file names or concepts) can remain while a later retry still holds results, and the billing ledger is retained for billing history. Your files are not used to train models.
+Files go to private storage and are processed on GPUs. Inputs are deleted after processing, except a discovery's inputs, which are kept up to 24 hours so an annotate job can reuse them (longer if that annotate started in time). Finished job metadata and result files are removed after about 24 hours; a minimal idempotency record (key and final state, no file names or concepts) can remain while a later retry still holds results, and the billing ledger is retained for billing history. Your files are not used to train models.
 
 ## Can I send medical video?
 

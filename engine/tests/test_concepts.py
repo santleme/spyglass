@@ -271,7 +271,10 @@ def test_extractor_keeps_the_label_of_each_span():
 
     extractor = SpanExtractor.__new__(SpanExtractor)  # skip loading GLiNER
     extractor.model = Model()
-    assert extractor.spans(["a chef with a pie"]) == [Span("pie", "food"), Span("chef", "person")]
+    # Label and source phrase are both kept (evidence phase 0); the
+    # phrase_index is what lets a span be traced back to its caption.
+    assert extractor.spans(["a chef with a pie"]) == [
+        Span("pie", "food", 0), Span("chef", "person", 0)]
 
 
 def test_aggregate_consolidates_synonyms_and_rejects_truncated():

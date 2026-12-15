@@ -29,7 +29,7 @@ A job moves through these states, in order:
 
 ## Your data
 
-- Inputs are deleted after processing.
+- Inputs are deleted after processing, except a discovery's inputs, which are kept up to 24 hours so an annotate job can reuse them (longer if that annotate started in time).
 - Results are deleted 24 hours after the job completes.
 - Your files are not used to train models.
 - Do not upload patient information or other data you are not allowed to share.

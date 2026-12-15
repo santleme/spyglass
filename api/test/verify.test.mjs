@@ -88,3 +88,76 @@ test("absent in every associated frame drops; cap-truncated checks keep verified
   assert.deepEqual(capped.concepts.map((c) => [c.name, c.verified]), [["glasses", null]]);
   assert.equal(calls, 3, "verification stays bounded at 3 frames per concept");
 });
+
+test("a verifier rejection is preserved with scores, not silent", async () => {
+  const absentAi = { run: async () => ({ answers: { q0: { noul: 0.008 } } }) };
+  const concept = { name: "chicken wing", categories: { food: 1, animal: 1 },
+    frames_seen: 2, example_phrases: ["chicken wings"], aliases: [],
+    frame_indices: [0, 1] };
+  // Engine evidence already present: the rejection appends, never replaces.
+  const report = { concepts: [{ ...concept }],
+    evidence: { version: 1, frames: [{ frame: 0, parsed_phrases: ["chicken wings"] }],
+      verifier_rejections: [] } };
+  await verifyConcepts(absentAi, report, frame);
+  assert.deepEqual(report.concepts, [], "still dropped from concepts");
+  assert.equal(report.evidence.frames.length, 1, "engine evidence untouched");
+  assert.deepEqual(report.evidence.verifier_rejections, [{
+    concept,
+    reason: "absent_in_all_checked_frames",
+    threshold: 0.05,
+    candidate_frames: [0, 1],
+    checks: [{ frame: 0, probability: 0.008 }, { frame: 1, probability: 0.008 }],
+  }]);
+
+  // Older engine report without an evidence block: a minimal one is
+  // created so the rejection is not lost for lack of the vehicle.
+  const legacy = { concepts: [{ ...concept, frame_indices: [0] }] };
+  await verifyConcepts(absentAi, legacy, frame);
+  assert.equal(legacy.evidence.version, 1);
+  assert.equal(legacy.evidence.verifier_rejections[0].concept.name, "chicken wing");
+
+  // Present or unchecked concepts produce no rejection record.
+  const presentAi = { run: async () => ({ answers: { q0: { noul: 0.93 } } }) };
+  const present = { concepts: [{ ...concept, frame_indices: [0] }],
+    evidence: { version: 1, verifier_rejections: [] } };
+  await verifyConcepts(presentAi, present, frame);
+  assert.deepEqual(present.evidence.verifier_rejections, []);
+  const unchecked = { concepts: [{ ...concept }],
+    evidence: { version: 1, verifier_rejections: [] } };
+  await verifyConcepts(undefined, unchecked, frame);
+  assert.deepEqual(unchecked.evidence.verifier_rejections, []);
+});
+
+test("evidence preservation failure or overflow never sinks delivery", async () => {
+  const absentAi = { run: async () => ({ answers: { q0: { noul: 0.008 } } }) };
+  const concept = { name: "chicken wing", categories: { food: 1, animal: 1 },
+    frames_seen: 1, example_phrases: ["chicken wings"], aliases: [],
+    frame_indices: [0] };
+
+  // Oversized engine evidence (raw captions at the cap, 20 frames,
+  // plus padding): raw bodies drop first, degradation is declared,
+  // the rejection survives and the block fits the budget.
+  const frames = Array.from({ length: 20 }, (_, i) => ({
+    frame: i, raw_caption: "x".repeat(8192), raw_caption_chars: 8192,
+    raw_caption_truncated: false, parsed_phrases: ["y".repeat(20000)],
+  }));
+  const big = { concepts: [{ ...concept }],
+    evidence: { version: 1, frames, relations: [], verifier_rejections: [],
+      degradation: null } };
+  await verifyConcepts(absentAi, big, frame);
+  assert.deepEqual(big.concepts, [], "concepts still delivered (dropped)");
+  assert.equal(big.evidence.verifier_rejections.length, 1);
+  assert.equal(big.evidence.degradation.reason, "evidence_size_budget");
+  assert.ok(JSON.stringify(big.evidence).length <= 512 * 1024);
+
+  // Unserializable evidence: preservation fails, is declared, and
+  // verifyConcepts still returns instead of failing the paid job.
+  const circular = { version: 1, verifier_rejections: [] };
+  circular.frames = [circular];
+  const broken = { concepts: [{ ...concept }], evidence: circular };
+  await verifyConcepts(absentAi, broken, frame);
+  assert.deepEqual(broken.concepts, []);
+  assert.equal(broken.evidence.degradation.reason,
+    "evidence_preservation_failed");
+  assert.equal(broken.evidence.verifier_rejections.length, 1);
+});

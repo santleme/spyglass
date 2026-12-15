@@ -113,6 +113,10 @@ class Span:
 
     text: str
     category: str | None = None
+    # Which caption phrase of the frame this span came from, when the
+    # extractor attributes it (evidence preservation; aggregation ignores
+    # it, so concepts are identical with or without it).
+    phrase_index: int | None = None
 
 
 @dataclass
@@ -325,8 +329,22 @@ _SPAN_LEAD = {"a", "an", "the", "this", "that", "another", "other", "two", "thre
               "several", "many", "some", "its", "his", "her", "their"}
 
 
+# Why a span did not become a concept, as structured evidence. The rules
+# below are unchanged; the reason only names the rule that fired, so a
+# dropped span ("robot arm", "IC") stays auditable instead of vanishing.
+DROP_REASONS = {
+    "empty_after_cleanup", "part_head", "attribute_head",
+    "phrasal_tail", "ing_verb", "truncated_or_short_head",
+}
+
+
 def span_concept(span: str) -> str | None:
     """One extracted span -> one concept name, or None for parts/attributes."""
+    return _span_concept_reason(span)[0]
+
+
+def _span_concept_reason(span: str) -> tuple[str | None, str | None]:
+    """span_concept plus the drop reason; exactly one of the pair is set."""
     words = [w.strip(",.") for w in span.lower().split() if w.strip(",.")]
     if "of" in words:
         # "bowl of food" is a bowl; "bunch of bananas" is bananas.
@@ -345,19 +363,21 @@ def span_concept(span: str) -> str | None:
     while len(words) > 1 and words[0] in _SPAN_ATTRIBUTES:
         words.pop(0)
     if not words:
-        return None
+        return None, "empty_after_cleanup"
     # "wine glasses" are cups; bare "glasses" are eyewear.
     if words[-1] not in _PLURAL_OBJECTS or (words[-1] == "glasses" and len(words) > 1):
         words[-1] = _singular(words[-1])
     # "fried chicken wings" is food, not a body part; "striped tail" is a part.
     food = words[-1] in {"wing", "leg", "breast", "thigh"} and preparation
-    if (words[-1] in _SPAN_PARTS and not food) or words[-1] in _SPAN_ATTRIBUTES:
-        return None
+    if words[-1] in _SPAN_PARTS and not food:
+        return None, "part_head"
+    if words[-1] in _SPAN_ATTRIBUTES:
+        return None, "attribute_head"
     if words[-1] in {"up", "down", "out", "off"} and len(words) > 1:
-        return None  # phrasal verb span ("curled up"), not an object
+        return None, "phrasal_tail"  # phrasal verb span ("curled up"), not an object
     if len(words) == 1 and words[0].endswith("ing") and words[0] not in _ING_NOUNS:
-        return None  # a verb span ("sleeping"), not an object
-    return " ".join(words)
+        return None, "ing_verb"  # a verb span ("sleeping"), not an object
+    return " ".join(words), None
 
 
 def _truncated(name: str) -> bool:
@@ -368,23 +388,53 @@ def _truncated(name: str) -> bool:
 
 
 def aggregate_span_discoveries(frames: list[list[Span | str]]) -> list[Concept]:
-    """Aggregate per-frame extracted spans, ranked by frame frequency.
+    """Aggregate per-frame extracted spans, ranked by frame frequency."""
+    return aggregate_span_discoveries_with_evidence(frames)[0]
+
+
+def aggregate_span_discoveries_with_evidence(
+        frames: list[list[Span | str]]) -> tuple[list[Concept], list[list[dict]]]:
+    """Aggregate spans and keep a record of every span, survivor or not.
 
     When the same head appears bare and as a compound ("stove" and
     "stove top"), the compound wins: it is the more specific name, and it
     keeps the evidence gathered under the bare one.
+
+    The second return value mirrors ``frames``: one record per input span,
+    in order, with the original text/category/phrase_index, the normalized
+    name (``normalized``, before synonym consolidation), the final concept
+    it fed (``concept``, after synonyms and the stove refinement), or the
+    structured ``dropped_reason`` when it fed none. Recording never feeds
+    back into aggregation: concepts are identical to the plain aggregate
+    (pinned by the corpus gate in tests/test_evidence.py).
     """
     synonyms = _SYNONYMS
     by_name: dict[str, Concept] = {}
     frames_of: dict[str, set[int]] = {}
+    records: list[list[dict]] = []
     for frame, spans in enumerate(frames):
+        frame_records: list[dict] = []
+        records.append(frame_records)
         for raw in spans:
             span = raw.text if isinstance(raw, Span) else raw
             category = raw.category if isinstance(raw, Span) else None
-            name = span_concept(span)
-            if not name or _truncated(name):
+            name, reason = _span_concept_reason(span)
+            record = {
+                "text": span,
+                "category": category,
+                "phrase_index": raw.phrase_index if isinstance(raw, Span) else None,
+                "normalized": name,
+                "concept": None,
+                "dropped_reason": reason,
+            }
+            frame_records.append(record)
+            if not name:
+                continue
+            if _truncated(name):
+                record["dropped_reason"] = "truncated_or_short_head"
                 continue
             canonical = synonyms.get(name, name)
+            record["concept"] = canonical
             concept = by_name.setdefault(canonical, Concept(name=canonical))
             if name != canonical and name not in concept.aliases:
                 concept.aliases.append(name)
@@ -411,7 +461,40 @@ def aggregate_span_discoveries(frames: list[list[Span | str]]) -> list[Concept]:
                 concept.categories.get(category, 0) + count
         concept.example_phrases = list(dict.fromkeys(
             concept.example_phrases + dropped.example_phrases))[:3]
+        # Spans that fed the bare name now point at the surviving concept;
+        # "normalized" keeps what they originally became.
+        for frame_records in records:
+            for record in frame_records:
+                if record["concept"] == bare:
+                    record["concept"] = refined
     for name, concept in by_name.items():
         concept.frame_indices = sorted(frames_of[name])
         concept.frames_seen = len(concept.frame_indices)
-    return sorted(by_name.values(), key=lambda c: (-c.frames_seen, c.name))
+    concepts = sorted(by_name.values(), key=lambda c: (-c.frames_seen, c.name))
+    return concepts, records
+
+
+def evidence_relations(names: list[str]) -> list[dict]:
+    """Suggested, never-applied relations between surviving concepts.
+
+    Only the lexical fact is recorded: a concept whose name ends with
+    another concept's whole name ("city bus" / "bus") is recorded as a
+    ``possible_subtype`` — a name coincidence, not a semantic claim —
+    with basis ``lexical_name_suffix``. Subtypes stay separate
+    concepts (#76);
+    whether the relation means anything is the calling agent's call, so
+    nothing here merges, ranks or removes. Richer relations
+    (possible_duplicate, part_of) need a heuristic we do not have yet and
+    are deliberately not guessed.
+    """
+    present = set(names)
+    relations = []
+    for name in sorted(present):
+        words = name.split()
+        for start in range(1, len(words)):
+            target = " ".join(words[start:])
+            if target in present:
+                relations.append({"type": "possible_subtype",
+                                  "source": name, "target": target,
+                                  "basis": "lexical_name_suffix"})
+    return relations

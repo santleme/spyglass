@@ -473,6 +473,13 @@ const sql = (command) => {
   const run = spawnSync(process.execPath, [fileURLToPath(new URL("../node_modules/wrangler/bin/wrangler.js", import.meta.url)), "d1", "execute", "spyglass", "--local", "--command", command], { cwd: fileURLToPath(new URL("..", import.meta.url)), encoding: "utf8" });
   assert.equal(run.status, 0, run.stderr);
 };
+// Read-only companion: proves what is (and is no longer) stored, for
+// fields the public API deliberately never returns (evidence phase 0).
+const sqlQuery = (command) => {
+  const run = spawnSync(process.execPath, [fileURLToPath(new URL("../node_modules/wrangler/bin/wrangler.js", import.meta.url)), "d1", "execute", "spyglass", "--local", "--json", "--command", command], { cwd: fileURLToPath(new URL("..", import.meta.url)), encoding: "utf8" });
+  assert.equal(run.status, 0, run.stderr);
+  return JSON.parse(run.stdout)[0].results;
+};
 const issue = (email, ref, balance_usd) => call("/v1/admin/invites", { method: "POST", token: vars.ADMIN_SECRET, json: { email, balance_usd, ref } });
 const opens = async (link) => (await call("/v1/auth/invite", { method: "POST", json: { invite: link.split("#")[1] }, headers: { "cf-connecting-ip": `open${Math.random()}` } })).status;
 
@@ -654,6 +661,75 @@ test("discover standalone is a flat US$0.25, settled once on success", async () 
   const files = (await call(`/v1/jobs/${job.id}/result`, { token })).data.files;
   assert.ok(files.includes("concepts.json"));
   assert.ok(files.includes("frames/frame_000.jpg"));
+});
+
+test("evidence is preserved internally, never exposed, and dies with purge", async () => {
+  const { token } = await account("evidence", 1000);
+  const evidence = { version: 1,
+    frames: [{ frame: 0,
+      raw_caption: "A street. <p>a silver city bus</p><|mt_start|><|mt_0001|><|mt_end|> and <p>the robot arm</p><|mt_start|><|mt_0002|><|mt_end|>.",
+      raw_caption_chars: 118, raw_caption_truncated: false,
+      parsed_phrases: ["a silver city bus", "the robot arm"],
+      spans: [{ text: "robot arm", category: "physical object", phrase_index: 1,
+        normalized: null, concept: null, dropped_reason: "part_head" }],
+      parsed_phrases_without_spans: [] }],
+    relations: [{ type: "possible_subtype", source: "city bus", target: "bus", basis: "lexical_name_suffix" }],
+    verifier_rejections: [], degradation: null,
+    counts: { frames: 1, raw_captions: 1, raw_captions_truncated: 0,
+      parsed_phrases: 2, spans: 1, dropped_spans: 1,
+      parsed_phrases_without_spans: 0 } };
+  const concepts = [
+    { name: "city bus", categories: { vehicle: 1 }, frames_seen: 1, example_phrases: ["silver city bus"], aliases: [], frame_indices: [0] },
+    { name: "bus", categories: { vehicle: 1 }, frames_seen: 1, example_phrases: ["bus"], aliases: [], frame_indices: [0] },
+  ];
+  const completeDiscovery = async (key) => {
+    const { data: job } = await call("/v1/jobs", { method: "POST", token,
+      json: { kind: "discover", files: [{ name: "a.jpg", size: 3 }], max_cost_micro: 250_000 },
+      headers: { "idempotency-key": key } });
+    await upload(token, job.id);
+    await start(token, job.id);
+    const secret = lastJob.secret;
+    await call(`/internal/jobs/${job.id}/outputs/frames%2Fframe_000.jpg`, { method: "PUT", token: secret, body: "img" });
+    const report = { kind: "discover", sampled_frames: 1, images: 1, concepts, evidence, failures: [] };
+    assert.equal((await call(`/internal/jobs/${job.id}/done`, { method: "POST", token: secret, json: { report } })).status, 200);
+    return job.id;
+  };
+  const storedEvidence = (id) =>
+    sqlQuery(`SELECT json_extract(report, '$.evidence') AS evidence, report IS NOT NULL AS has_report FROM jobs WHERE id = '${id}'`)[0];
+
+  const id = await completeDiscovery("evidence-1");
+  assert.ok(storedEvidence(id).evidence, "evidence is stored with the report");
+  const view = (await call(`/v1/jobs/${id}`, { token })).data;
+  assert.equal(view.report.evidence, undefined, "public report carries no evidence");
+  assert.deepEqual(view.report.concepts.map((c) => c.name), ["city bus", "bus"]);
+  assert.deepEqual(view.candidates.map((c) => c.name), ["city bus", "bus"],
+    "candidates unchanged by evidence");
+  assert.deepEqual(view.suggested, ["bus", "city bus"], "suggested/auto ranking unchanged");
+  assert.deepEqual(view.experimental_suggestion, ["bus", "city bus"]);
+  const delivered = await call(`/v1/jobs/${id}/result/concepts.json`, { token });
+  assert.equal(delivered.status, 200);
+  assert.ok(!JSON.stringify(delivered.data).includes("robot arm"),
+    "concepts.json carries no evidence");
+
+  // Explicit delete removes the raw-caption evidence immediately; the
+  // rest of the report keeps its existing retention behaviour.
+  assert.equal((await call(`/v1/jobs/${id}`, { method: "DELETE", token })).status, 200);
+  const afterDelete = storedEvidence(id);
+  assert.equal(afterDelete.evidence, null, "delete scrubs evidence now");
+  assert.equal(afterDelete.has_report, 1, "report itself follows retention, as before");
+  assert.equal((await call(`/v1/jobs/${id}/result`, { token })).status, 410,
+    "result files purged on delete");
+
+  // Retention sweep: the whole report (evidence included) is scrubbed
+  // and the job prefix purged, exactly like every other report field.
+  const second = await completeDiscovery("evidence-2");
+  assert.ok(storedEvidence(second).evidence);
+  sql(`UPDATE jobs SET updated_at = ${Math.floor(Date.now() / 1000) - 4 * 86400} WHERE id = '${second}'`);
+  assert.equal((await fetch(`${API}/cdn-cgi/local/scheduled`)).status, 200);
+  assert.equal((await call(`/v1/jobs/${second}`, { token })).status, 404);
+  const tombstone = sqlQuery(`SELECT report, purged_at FROM jobs WHERE id = '${second}'`)[0];
+  assert.ok(!tombstone || (tombstone.report === null && tombstone.purged_at),
+    "retention scrubbed the report that held the evidence");
 });
 
 test("pricing: video frames at US$6/hour exact, images US$2/1000, mixed sums", async () => {

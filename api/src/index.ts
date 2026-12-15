@@ -368,8 +368,16 @@ const experimentalNames = (list: Candidate[]) => list
 const ACTIVE_LINK = "('uploading','queued','processing','completed')";
 async function view(env: Env, job: Job) {
   const config = JSON.parse(job.config) as Config;
-  const report = job.report ? JSON.parse(job.report) : null;
-  const discovery = config.kind === "discover" ? candidates(report) : null;
+  const stored = job.report ? JSON.parse(job.report) : null;
+  const discovery = config.kind === "discover" ? candidates(stored) : null;
+  // Evidence phase 0: the stored discover report carries an internal
+  // evidence block (original caption phrases, dropped spans, verifier
+  // rejections). It is preserved for the evidence contract, not exposed:
+  // the public report, candidates and suggested stay exactly as before
+  // until a phase-1 exposure decision. concepts.json never contains it
+  // (rewritten from concepts alone in the done handler).
+  const report = stored && typeof stored === "object" ? { ...stored } : stored;
+  if (report) delete report.evidence;
   return {
     id: job.id, state: job.state, unit: job.unit,
     // Historical credit amounts are never dressed up as dollars.
@@ -1277,6 +1285,13 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
       if (liveLink) throw new Fail(409, "still_running",
         `Discovery inputs are in use by annotate job ${liveLink.id}. Wait for it to finish, or cancel it first.`);
       await purge(env, `${jobId}/`);
+      // The rest of the report keeps its existing retention behaviour
+      // (scrubbed by the scheduled sweep), but the internal evidence
+      // block holds the user's raw caption phrases: an explicit delete
+      // removes it now, not at retention.
+      await env.DB.prepare(
+        "UPDATE jobs SET report = json_remove(report, '$.evidence') WHERE id = ? AND report IS NOT NULL")
+        .bind(jobId).run();
       return Response.json({ ok: true });
     }
   }

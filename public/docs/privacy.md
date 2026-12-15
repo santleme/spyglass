@@ -26,7 +26,7 @@ Do not upload patient information, or other data you are not allowed to share. s
 
 ## How long it is kept
 
-- Inputs are deleted after processing finishes, fails with a report from the engine, or is cancelled. If a job times out or stops reporting, its inputs are removed by the retention sweep instead, about 24 hours after the job last updated.
+- Annotate inputs are deleted after processing finishes, fails with a report from the engine, or is cancelled. Discovery inputs are the exception: they are kept so an annotate job can reuse them without a second upload, for up to 24 hours after the discovery was created; an annotate started in that window keeps them until it finishes plus the retention window below. If a job times out or stops reporting, its inputs are removed by the retention sweep instead, about 24 hours after the job last updated.
 - Finished job metadata and result files — including the sampled frames from a discovery job — are removed after about 24 hours. Download the dataset within that time.
 - After that, a minimal idempotency record remains so a retry cannot be charged twice. It keeps the job and account ids, the idempotency key, the final state, the reserved and used amounts, the error message if the job failed, and timestamps; the job settings, file list and report are cleared. The record itself is deleted after about another 24 hours, unless a later retry attempt still depends on it.
 - The billing ledger is retained for billing history.

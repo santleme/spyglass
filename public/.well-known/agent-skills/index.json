@@ -6,7 +6,7 @@
       "type": "skill-md",
       "description": "Set up Spyglass and turn images or videos into annotated computer vision datasets. After an agent-led integration, inspect the authorized workspace locally for a relevant opportunity; for dataset requests, infer the workflow from evidence and ask only for decisions or permissions that cannot be inferred.",
       "url": "https://spyglass-roan.vercel.app/skill.md",
-      "digest": "sha256:e3ca85db8c124dbb524844d5a3adda95f68a4662ac5c7b9a7ee3b6d391b437c5"
+      "digest": "sha256:ce48b7f22aebc2a370ff73a0ba7600f9f1e2b629cfd254a687914f78be24be73"
     }
   ]
 }
