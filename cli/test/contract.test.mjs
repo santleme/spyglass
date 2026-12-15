@@ -13,8 +13,8 @@ import { fileURLToPath } from "node:url";
 
 const CLI = process.env.SPYGLASS_RECORD ?? fileURLToPath(new URL("../dist/index.js", import.meta.url));
 const FIXTURE = new URL("fixtures/contract.json", import.meta.url);
-const job = { id: "job_1", state: "completed", reserved_micro: 2_000, used_micro: 2_000, reserved_usd: 0.002, used_usd: 0.002, error: null,
-  report: { images: 1, objects: 2, failures: [] } };
+const job = { id: "job_1", state: "completed", reserved_micro: 2_000, used_micro: 2_000, reserved_usd: 0.002, used_usd: 0.002, error: null, config: { frames: 1 },
+  report: { images: 1, objects: 2, failures: [], preview: "preview.jpg" } };
 const concepts = [{ name: "cat", categories: { animal: 1 }, frames_seen: 1, example_phrases: [], verified: null }];
 let server, api, home, found = concepts;
 
@@ -41,8 +41,8 @@ before(async () => {
         return json({ ...job, report });
       }
       if (path === "/v1/jobs") return json(req.url.includes("request_key") ? { job: null } : { jobs: [job] });
-      if (path === "/v1/jobs/job_1/result") return json({ files: ["report.json"] });
-      if (path === "/v1/jobs/job_1/result/report.json") return res.writeHead(200).end("{}");
+      if (path === "/v1/jobs/job_1/result") return json({ files: ["report.json", "preview.jpg"] });
+      if (path.startsWith("/v1/jobs/job_1/result/")) return res.writeHead(200).end("{}");
       if (path === "/v1/jobs/job_1") return json({ ...job, report: { ...job.report, kind: "discover", concepts: found } });
       if (path === "/v1/jobs/job_1/cancel") return json({ ...job, state: "cancelled", used_micro: 0, used_usd: 0 });
       return json({ error: { code: "not_found", message: "Unknown job." } }, 404);

@@ -122,8 +122,8 @@ const json = async <T>(path: string, data?: unknown, headers: Record<string, str
 type Concept = { name: string; categories: Record<string, number>; frames_seen: number; example_phrases: string[]; verified: boolean | null };
 type Job = { id: string; state: string; reserved_micro: number; used_micro: number | null;
   reserved_usd: number; used_usd: number | null; error: string | null;
-  config?: { objects?: string[] } & Record<string, unknown>;
-  report: { images: number; objects: number; failures: unknown[]; kind?: string; sampled_frames?: number; caption_failed?: number; concepts?: Concept[] } | null };
+  config?: { objects?: string[]; frames?: number } & Record<string, unknown>;
+  report: { images: number; objects: number; failures: unknown[]; kind?: string; sampled_frames?: number; caption_failed?: number; near_duplicates_removed?: number; preview?: string | null; concepts?: Concept[] } | null };
 
 const MAX_BYTES = 2 * 1024 ** 3;
 
@@ -435,6 +435,33 @@ program.command("discover")
       : `No objects discovered. Used ${dollars(done.used_micro)}.`);
   });
 
+async function datasetSummary(done: Job, output: string, o: Options, started: number, extra: object = {}) {
+  const balance = await json<{ balance_micro: number; balance_usd: number }>("/v1/balance").catch(() => null);
+  const elapsed = Math.round((Date.now() - started) / 1000);
+  const delivered = done.report!.images;
+  const removed = done.report!.near_duplicates_removed ?? 0;
+  // Planned total is the job config: for photos the API plans one output
+  // per photo regardless of the video --frames cap.
+  const requested = done.config?.frames ?? o.frames;
+  const summary = { ...done, output, format: o.format, requested_frames: requested,
+    delivered_frames: delivered, similar_frames_removed: removed,
+    preview: done.report!.preview ? `${output}/${done.report!.preview}` : null,
+    cost_used_micro: done.used_micro, cost_used_usd: done.used_usd,
+    balance_micro: balance?.balance_micro ?? null, balance_usd: balance?.balance_usd ?? null,
+    elapsed_seconds: elapsed, ...extra };
+  const duration = elapsed >= 60 ? `${Math.floor(elapsed / 60)}m ${elapsed % 60}s` : `${elapsed}s`;
+  const human = [
+    "Dataset ready",
+    `Frames: ${delivered} delivered of ${requested} requested${removed ? ` (${removed} similar removed)` : ""}`,
+    `Format: ${o.format}  Objects: ${done.report!.objects}  Time: ${duration}`,
+    `Cost: ${dollars(done.used_micro)}${balance ? `  Balance: ${dollars(balance.balance_micro)}` : ""}`,
+    ...(summary.preview ? [`Preview: ${summary.preview}`] : []),
+    `Report: ${output}/report.json`,
+    "Annotations are model-generated, not human reviewed.",
+  ].join("\n");
+  return { summary, human };
+}
+
 annotation(program.command("annotate"))
   .requiredOption("--max-cost <usd>", "your dollar cap, required, discovery included; you are never charged above it", money)
   .option("--output <dir>", "where to put the dataset", "./dataset")
@@ -462,10 +489,10 @@ annotation(program.command("annotate"))
       const done = await follow(job.id);
       const output = await download(done.id, o.output);
       const partial = done.report!.failures.length;
-      const summary = { ...done, output, cost_used_micro: done.used_micro, cost_used_usd: done.used_usd,
-        discovered_objects: done.config?.objects ?? [],
-        elapsed_seconds: Math.round((Date.now() - started) / 1000) };
-      print(summary, `${done.report!.images} images, ${done.report!.objects} objects in ${output}. Used ${dollars(done.used_micro)} in ${summary.elapsed_seconds}s.${partial ? ` ${partial} inputs failed; see report.json.` : ""}`);
+      const { summary, human } = await datasetSummary(done, output, o, started,
+        { discovered_objects: done.config?.objects ?? [] });
+      print(summary, human + (partial ? `
+${partial} inputs failed; see report.json.` : ""));
       if (partial) process.exitCode = 1;
       return;
     }
@@ -516,9 +543,10 @@ annotation(program.command("annotate"))
     const done = await follow(job.id);
     const output = await download(done.id, o.output);
     const partial = done.report!.failures.length;
-    const summary = { ...done, output, cost_used_micro: done.used_micro, cost_used_usd: done.used_usd, ...(discovered && { discovered_objects: discovered.map((c) => c.name) }),
-      elapsed_seconds: Math.round((Date.now() - started) / 1000) };
-    print(summary, `${done.report!.images} images, ${done.report!.objects} objects in ${output}. Used ${dollars(done.used_micro)} in ${summary.elapsed_seconds}s.${partial ? ` ${partial} inputs failed; see report.json.` : ""}`);
+    const { summary, human } = await datasetSummary(done, output, o, started,
+      discovered ? { discovered_objects: discovered.map((c) => c.name) } : {});
+    print(summary, human + (partial ? `
+${partial} inputs failed; see report.json.` : ""));
     if (partial) process.exitCode = 1;
   });
 

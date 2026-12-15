@@ -11,13 +11,13 @@
   },
   "discover": {
     "code": 0,
-    "stdout": "{\"id\":\"job_1\",\"state\":\"completed\",\"reserved_micro\":2000,\"used_micro\":2000,\"reserved_usd\":0.002,\"used_usd\":0.002,\"error\":null,\"report\":{\"images\":1,\"objects\":2,\"failures\":[],\"kind\":\"discover\",\"concepts\":[{\"name\":\"cat\",\"categories\":{\"animal\":1},\"frames_seen\":1,\"example_phrases\":[],\"verified\":null}]},\"concepts\":[{\"name\":\"cat\",\"categories\":{\"animal\":1},\"frames_seen\":1,\"example_phrases\":[],\"verified\":null}],\"cost_used_micro\":2000,\"cost_used_usd\":0.002}\n",
+    "stdout": "{\"id\":\"job_1\",\"state\":\"completed\",\"reserved_micro\":2000,\"used_micro\":2000,\"reserved_usd\":0.002,\"used_usd\":0.002,\"error\":null,\"config\":{\"frames\":1},\"report\":{\"images\":1,\"objects\":2,\"failures\":[],\"preview\":\"preview.jpg\",\"kind\":\"discover\",\"concepts\":[{\"name\":\"cat\",\"categories\":{\"animal\":1},\"frames_seen\":1,\"example_phrases\":[],\"verified\":null}]},\"concepts\":[{\"name\":\"cat\",\"categories\":{\"animal\":1},\"frames_seen\":1,\"example_phrases\":[],\"verified\":null}],\"cost_used_micro\":2000,\"cost_used_usd\":0.002}\n",
     "stderr": "{\"event\":\"job_reserved\",\"job\":\"job_1\",\"max_cost_micro\":2000,\"max_cost_usd\":0.002}\n{\"event\":\"job_state\",\"job\":\"job_1\",\"state\":\"completed\"}\n"
   },
   "annotate": {
     "code": 0,
-    "stdout": "{\"id\":\"job_1\",\"state\":\"completed\",\"reserved_micro\":2000,\"used_micro\":2000,\"reserved_usd\":0.002,\"used_usd\":0.002,\"error\":null,\"report\":{\"images\":1,\"objects\":2,\"failures\":[],\"kind\":\"discover\",\"concepts\":[{\"name\":\"cat\",\"categories\":{\"animal\":1},\"frames_seen\":1,\"example_phrases\":[],\"verified\":null}]},\"output\":\"<home>/one\",\"cost_used_micro\":2000,\"cost_used_usd\":0.002,\"elapsed_seconds\":0}\n",
-    "stderr": "{\"event\":\"job_reserved\",\"job\":\"job_1\",\"max_cost_micro\":2000,\"max_cost_usd\":0.002}\n{\"event\":\"job_state\",\"job\":\"job_1\",\"state\":\"completed\"}\n{\"event\":\"download\",\"files\":1,\"total\":1}\n"
+    "stdout": "{\"id\":\"job_1\",\"state\":\"completed\",\"reserved_micro\":2000,\"used_micro\":2000,\"reserved_usd\":0.002,\"used_usd\":0.002,\"error\":null,\"config\":{\"frames\":1},\"report\":{\"images\":1,\"objects\":2,\"failures\":[],\"preview\":\"preview.jpg\",\"kind\":\"discover\",\"concepts\":[{\"name\":\"cat\",\"categories\":{\"animal\":1},\"frames_seen\":1,\"example_phrases\":[],\"verified\":null}]},\"output\":\"<home>/one\",\"format\":\"coco\",\"requested_frames\":1,\"delivered_frames\":1,\"similar_frames_removed\":0,\"preview\":\"<home>/one/preview.jpg\",\"cost_used_micro\":2000,\"cost_used_usd\":0.002,\"balance_micro\":null,\"balance_usd\":null,\"elapsed_seconds\":0}\n",
+    "stderr": "{\"event\":\"job_reserved\",\"job\":\"job_1\",\"max_cost_micro\":2000,\"max_cost_usd\":0.002}\n{\"event\":\"job_state\",\"job\":\"job_1\",\"state\":\"completed\"}\n{\"event\":\"download\",\"files\":2,\"total\":2}\n"
   },
   "annotateAuto": {
     "code": 4,
@@ -26,7 +26,7 @@
   },
   "annotateNoWait": {
     "code": 0,
-    "stdout": "{\"id\":\"job_1\",\"state\":\"completed\",\"reserved_micro\":2000,\"used_micro\":2000,\"reserved_usd\":0.002,\"used_usd\":0.002,\"error\":null,\"report\":{\"images\":1,\"objects\":2,\"failures\":[]}}\n",
+    "stdout": "{\"id\":\"job_1\",\"state\":\"completed\",\"reserved_micro\":2000,\"used_micro\":2000,\"reserved_usd\":0.002,\"used_usd\":0.002,\"error\":null,\"config\":{\"frames\":1},\"report\":{\"images\":1,\"objects\":2,\"failures\":[],\"preview\":\"preview.jpg\"}}\n",
     "stderr": "{\"event\":\"job_reserved\",\"job\":\"job_1\",\"max_cost_micro\":2000,\"max_cost_usd\":0.002}\n"
   },
   "overCap": {
@@ -51,12 +51,12 @@
   },
   "jobs": {
     "code": 0,
-    "stdout": "{\"jobs\":[{\"id\":\"job_1\",\"state\":\"completed\",\"reserved_micro\":2000,\"used_micro\":2000,\"reserved_usd\":0.002,\"used_usd\":0.002,\"error\":null,\"report\":{\"images\":1,\"objects\":2,\"failures\":[]}}]}\n",
+    "stdout": "{\"jobs\":[{\"id\":\"job_1\",\"state\":\"completed\",\"reserved_micro\":2000,\"used_micro\":2000,\"reserved_usd\":0.002,\"used_usd\":0.002,\"error\":null,\"config\":{\"frames\":1},\"report\":{\"images\":1,\"objects\":2,\"failures\":[],\"preview\":\"preview.jpg\"}}]}\n",
     "stderr": ""
   },
   "status": {
     "code": 0,
-    "stdout": "{\"id\":\"job_1\",\"state\":\"completed\",\"reserved_micro\":2000,\"used_micro\":2000,\"reserved_usd\":0.002,\"used_usd\":0.002,\"error\":null,\"report\":{\"images\":1,\"objects\":2,\"failures\":[],\"kind\":\"discover\",\"concepts\":[{\"name\":\"cat\",\"categories\":{\"animal\":1},\"frames_seen\":1,\"example_phrases\":[],\"verified\":null}]}}\n",
+    "stdout": "{\"id\":\"job_1\",\"state\":\"completed\",\"reserved_micro\":2000,\"used_micro\":2000,\"reserved_usd\":0.002,\"used_usd\":0.002,\"error\":null,\"config\":{\"frames\":1},\"report\":{\"images\":1,\"objects\":2,\"failures\":[],\"preview\":\"preview.jpg\",\"kind\":\"discover\",\"concepts\":[{\"name\":\"cat\",\"categories\":{\"animal\":1},\"frames_seen\":1,\"example_phrases\":[],\"verified\":null}]}}\n",
     "stderr": ""
   },
   "unknownJob": {
@@ -67,11 +67,11 @@
   "download": {
     "code": 0,
     "stdout": "{\"id\":\"job_1\",\"output\":\"<home>/three\"}\n",
-    "stderr": "{\"event\":\"job_state\",\"job\":\"job_1\",\"state\":\"completed\"}\n{\"event\":\"download\",\"files\":1,\"total\":1}\n"
+    "stderr": "{\"event\":\"job_state\",\"job\":\"job_1\",\"state\":\"completed\"}\n{\"event\":\"download\",\"files\":2,\"total\":2}\n"
   },
   "cancel": {
     "code": 0,
-    "stdout": "{\"id\":\"job_1\",\"state\":\"cancelled\",\"reserved_micro\":2000,\"used_micro\":0,\"reserved_usd\":0.002,\"used_usd\":0,\"error\":null,\"report\":{\"images\":1,\"objects\":2,\"failures\":[]}}\n",
+    "stdout": "{\"id\":\"job_1\",\"state\":\"cancelled\",\"reserved_micro\":2000,\"used_micro\":0,\"reserved_usd\":0.002,\"used_usd\":0,\"error\":null,\"config\":{\"frames\":1},\"report\":{\"images\":1,\"objects\":2,\"failures\":[],\"preview\":\"preview.jpg\"}}\n",
     "stderr": ""
   },
   "nothingFound": {
