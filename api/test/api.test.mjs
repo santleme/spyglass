@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 // Runs against `wrangler dev` with a runner URL that this test controls (see api/README.md).
 import assert from "node:assert/strict";
@@ -53,6 +53,19 @@ const request = { files: [{ name: "a.jpg", size: 3 }], objects: ["cat"], max_cos
 const create = (token, key, extra = {}, headers = {}) => call("/v1/jobs", { method: "POST", token, json: { ...request, ...extra }, headers: { "idempotency-key": key, ...headers } });
 const resume = { "x-spyglass-resume-sequence": "1" };
 const balanceMicro = async (token) => (await call("/v1/balance", { token })).data.balance_micro;
+// The /admin page's approve forms, with the fields a browser would submit.
+const approveForms = (page) => [...page.matchAll(/<form method="post" action="\/admin\/approve">([\s\S]*?)<\/form>/g)].map(([, body]) => ({
+  label: body.match(/<button>([^<]+)<\/button>/)[1],
+  fields: Object.fromEntries([...body.matchAll(/<input[^>]*name="([^"]+)"[^>]*>/g)]
+    .map(([input, name]) => [name, input.match(/value="([^"]*)"/)?.[1] ?? ""])),
+}));
+const adminCookie = async (ip) => {
+  const post = (fields) => fetch(API + "/admin", { method: "POST", redirect: "manual", headers: { "cf-connecting-ip": ip }, body: new URLSearchParams(fields) });
+  return (await post({ secret: vars.ADMIN_SECRET })).headers.get("set-cookie").split(";")[0];
+};
+const adminPost = (fields, cookie, ip) => fetch(API + "/admin/approve", {
+  method: "POST", redirect: "manual", headers: { "cf-connecting-ip": ip, cookie }, body: new URLSearchParams(fields),
+});
 const balance = async (token) => (await balanceMicro(token)) / 2000;
 const upload = (token, id) => call(`/v1/jobs/${id}/files/a.jpg`, { method: "PUT", token, body: "abc" });
 const start = (token, id) => call(`/v1/jobs/${id}/start`, { method: "POST", token });
@@ -338,13 +351,14 @@ test("approving a request grants once and returns a usable message", async () =>
 
 test("reissuing a replaced invite cannot revive the revoked link", async () => {
   const email = `rotate-${run}@example.com`;
-  const issue = (ref, balance_usd) => call("/v1/admin/invites", {
-    method: "POST", token: vars.ADMIN_SECRET, json: { email, balance_usd, ref },
+  const issue = (ref, balance_usd, extra = {}) => call("/v1/admin/invites", {
+    method: "POST", token: vars.ADMIN_SECRET, json: { email, balance_usd, ref, ...extra },
   });
   const original = await issue(`rotate-old-${run}`, 7);
   assert.equal(original.status, 200);
+  assert.equal(original.data.account_created, true);
   const oldCode = original.data.link.split("#")[1];
-  const replacement = await issue(`rotate-new-${run}`, 9);
+  const replacement = await issue(`rotate-new-${run}`, 9, { existing_account: true });
   assert.equal(replacement.status, 200);
   const newCode = replacement.data.link.split("#")[1];
   assert.notEqual(newCode, oldCode);
@@ -356,14 +370,85 @@ test("reissuing a replaced invite cannot revive the revoked link", async () => {
   assert.equal((await call("/v1/auth/invite", { method: "POST", json: { invite: newCode } })).status, 200);
 });
 
+// Regression (blind test v2, 2026-12-16): a "fresh" invite issued for an
+// email that already had an account silently landed on that account — its
+// balance and job history — instead of a clean new one. A new invite must
+// create an isolated account, and reusing an existing email must be an
+// explicit, refused-by-default choice.
+test("invites create isolated accounts and never silently reuse an existing email", async () => {
+  const inviteFor = (name, balance_usd) => call("/v1/admin/invites", {
+    method: "POST", token: vars.ADMIN_SECRET,
+    json: { email: `${name}-${run}@example.com`, balance_usd, ref: `iso-${name}-${run}` },
+  });
+  const join = async (link) => {
+    const login = await call("/v1/auth/invite", {
+      method: "POST", json: { invite: link.split("#")[1] }, headers: { "cf-connecting-ip": `iso${Math.random()}` },
+    });
+    assert.equal(login.status, 200);
+    return login.data;
+  };
+
+  const firstInvite = await inviteFor("iso-a", 20);
+  const secondInvite = await inviteFor("iso-b", 20);
+  assert.equal(firstInvite.data.account_created, true);
+  assert.equal(secondInvite.data.account_created, true);
+  const a = await join(firstInvite.data.link);
+  const b = await join(secondInvite.data.link);
+  assert.notEqual(a.email, b.email);
+  assert.equal((await call("/v1/me", { token: a.token })).data.email, a.email);
+  assert.equal((await call("/v1/me", { token: b.token })).data.email, b.email);
+
+  // A job on A is invisible to B: not in B's list, not readable by id, and
+  // B's balance history holds only B's own grant.
+  const { data: jobA } = await create(a.token, "iso-job-a");
+  await cancel(a.token, jobA.id);
+  assert.deepEqual((await call("/v1/jobs", { token: b.token })).data.jobs, []);
+  assert.equal((await call(`/v1/jobs/${jobA.id}`, { token: b.token })).status, 404);
+  const balanceB = (await call("/v1/balance", { token: b.token })).data;
+  assert.equal(balanceB.balance_micro, 20_000_000, "B keeps its own untouched grant");
+  assert.deepEqual(balanceB.history.map((row) => row.ref), [`iso-iso-b-${run}`]);
+
+  // A new ref for A's email without the explicit flag is refused and
+  // changes nothing: no grant, and A's current link keeps working.
+  const reuse = await call("/v1/admin/invites", {
+    method: "POST", token: vars.ADMIN_SECRET,
+    json: { email: a.email, balance_usd: 20, ref: `iso-reuse-${run}` },
+  });
+  assert.equal(reuse.status, 409);
+  assert.equal(reuse.data.error.code, "account_exists");
+  assert.equal(await balanceMicro(a.token), 20_000_000, "a refused reuse grants nothing");
+  assert.equal((await join(firstInvite.data.link)).email, a.email, "a refused reuse does not replace the link");
+
+  // The same-ref retry is still idempotent and needs no flag.
+  const retry = await inviteFor("iso-a", 20);
+  assert.equal(retry.status, 200);
+  assert.equal(retry.data.account_created, false);
+  assert.equal(retry.data.link, firstInvite.data.link);
+  assert.equal(retry.data.balance_micro, 20_000_000);
+
+  // With the flag, a top-up on the existing account works on purpose and
+  // reports that no new account was created.
+  const topUp = await call("/v1/admin/invites", {
+    method: "POST", token: vars.ADMIN_SECRET,
+    json: { email: a.email, balance_usd: 5, ref: `iso-topup-${run}`, existing_account: true },
+  });
+  assert.equal(topUp.status, 200);
+  assert.equal(topUp.data.account_created, false);
+  assert.equal(topUp.data.balance_micro, 25_000_000);
+});
+
 test("the admin page needs the password and a double click grants once", async () => {
   const email = `form-${run}@example.com`;
   const post = (path, fields, cookie) => fetch(API + path, { method: "POST", redirect: "manual", headers: { "cf-connecting-ip": `adm${run}`, ...(cookie && { cookie }) }, body: new URLSearchParams(fields) });
   assert.equal((await post("/admin", { secret: "wrong" })).status, 401);
   assert.equal((await post("/admin/approve", { email, balance_usd: "7" })).status, 401);
   const cookie = (await post("/admin", { secret: vars.ADMIN_SECRET })).headers.get("set-cookie").split(";")[0];
-  await post("/admin/approve", { email, balance_usd: "7" }, cookie);
-  const second = await (await post("/admin/approve", { email, balance_usd: "7" }, cookie)).text();
+  // A double click resubmits the same rendered form, nonce included.
+  const page = await (await fetch(API + "/admin", { headers: { cookie } })).text();
+  const create = approveForms(page).find((f) => f.label === "Create link");
+  assert.ok(create.fields.nonce, "each rendered form carries its own nonce");
+  await post("/admin/approve", { ...create.fields, email, balance_usd: "7" }, cookie);
+  const second = await (await post("/admin/approve", { ...create.fields, email, balance_usd: "7" }, cookie)).text();
   const invite = second.match(/join#(inv_[a-f0-9]{32})/)[1];
   // Crawlers and agents opening the link must never redeem it.
   for (const method of ["GET", "HEAD"]) {
@@ -372,6 +457,198 @@ test("the admin page needs the password and a double click grants once", async (
   }
   const login = await call("/v1/auth/invite", { method: "POST", json: { invite }, headers: { "cf-connecting-ip": `join${run}` } });
   assert.equal(await balanceMicro(login.data.token), 7_000_000);
+});
+
+// Regression (PR #122 review): admin.mjs derived the ref from email+day, so
+// running it again the same day replayed the first issuance — a supposedly
+// fresh invite returned the used account's link, balance and history, and
+// --existing either returned the old (possibly leaked) link or conflicted.
+// Each run is now a new issuance with a unique ref; only an explicit --ref
+// retries an issuance.
+test("admin.mjs issues a unique ref per run and retries only with --ref", async () => {
+  const email = `cli-${run}@example.com`;
+  const admin = (...args) => spawnSync(process.execPath,
+    [fileURLToPath(new URL("../admin.mjs", import.meta.url)), "invite", email, ...args],
+    { encoding: "utf8", env: { ...process.env, SPYGLASS_API: API, ADMIN_SECRET: vars.ADMIN_SECRET } });
+  const linkOf = (out) => out.match(/join#(inv_[a-f0-9]{32})/)?.[1];
+  const opens = async (code) => (await call("/v1/auth/invite", {
+    method: "POST", json: { invite: code }, headers: { "cf-connecting-ip": `cli${Math.random()}` },
+  }));
+
+  const first = admin("20");
+  assert.equal(first.status, 0, first.stderr);
+  assert.match(first.stdout, /New account/);
+  const firstCode = linkOf(first.stdout);
+  assert.ok(firstCode);
+
+  // Same day, same amount, no flag: refused, and no link is handed back.
+  const again = admin("20");
+  assert.equal(again.status, 1);
+  assert.match(again.stderr, /already has an account/);
+  assert.equal(linkOf(again.stdout), undefined);
+  const login = await opens(firstCode);
+  assert.equal(login.status, 200, "the refused rerun does not replace the link");
+  assert.equal(await balanceMicro(login.data.token), 20_000_000, "the refused rerun grants nothing");
+
+  // --existing the same day really issues a new link, even for the same
+  // amount, and the replaced link stops working.
+  const rotated = admin("0", "--existing");
+  assert.equal(rotated.status, 0, rotated.stderr);
+  assert.match(rotated.stdout, /Existing account.*Balance: \$20\.00/);
+  const rotatedCode = linkOf(rotated.stdout);
+  assert.notEqual(rotatedCode, firstCode);
+  assert.equal((await opens(firstCode)).status, 401);
+  assert.equal((await opens(rotatedCode)).status, 200);
+
+  // A different amount the same day tops up instead of conflicting.
+  const topped = admin("5", "--existing");
+  assert.equal(topped.status, 0, topped.stderr);
+  assert.match(topped.stdout, /Balance: \$25\.00/);
+  const toppedCode = linkOf(topped.stdout);
+  assert.notEqual(toppedCode, rotatedCode);
+  const ref = topped.stdout.match(/Ref: (\S+)/)[1];
+
+  // Retrying that issuance takes the explicit ref and grants nothing twice.
+  const retry = admin("5", "--ref", ref);
+  assert.equal(retry.status, 0, retry.stderr);
+  assert.equal(linkOf(retry.stdout), toppedCode);
+  assert.match(retry.stdout, /Balance: \$25\.00/);
+});
+
+// Regression (PR #122 review): the people list holds only the 100 most
+// recent accounts, so the account_exists notice pointed at an "Add balance"
+// button that might not be on the page. The notice now carries its own
+// top-up form for the email it names.
+test("the account_exists notice offers a top-up even outside the 100 most recent", async () => {
+  const email = `old-${run}@example.com`;
+  const fillers = Array.from({ length: 101 }, (_, i) =>
+    `('usr_filler_${run}_${i}', 'filler-${run}-${i}@example.com', ${Math.floor(Date.now() / 1000) + 3600})`).join(",");
+  sql(`INSERT INTO users (id, email, created_at) VALUES ('usr_old_${run}', '${email}', 1), ${fillers}`);
+  try {
+    const post = (path, fields, cookie) => fetch(API + path, { method: "POST", redirect: "manual", headers: { "cf-connecting-ip": `old${run}`, ...(cookie && { cookie }) }, body: new URLSearchParams(fields) });
+    const cookie = (await post("/admin", { secret: vars.ADMIN_SECRET })).headers.get("set-cookie").split(";")[0];
+    const refused = await (await post("/admin/approve", { email, balance_usd: "20", nonce: crypto.randomUUID() }, cookie)).text();
+    assert.match(refused, /already has an account, so no new invite was created and nothing was granted/);
+    assert.doesNotMatch(refused, new RegExp(`<article><p>${email}:`), "the account is outside the listed 100");
+    assert.match(refused, new RegExp(`name="email" value="${email}"><input type="hidden" name="existing_account" value="1"`),
+      "the notice itself carries the top-up form");
+    const topUpForm = approveForms(refused).find((f) => f.fields.email === email && f.fields.existing_account === "1");
+    const topped = await (await post("/admin/approve", { ...topUpForm.fields, balance_usd: "5" }, cookie)).text();
+    assert.match(topped, /existing account/);
+    const invite = topped.match(/join#(inv_[a-f0-9]{32})/)[1];
+    const login = await call("/v1/auth/invite", { method: "POST", json: { invite }, headers: { "cf-connecting-ip": `oldjoin${run}` } });
+    assert.equal(await balanceMicro(login.data.token), 5_000_000, "only the intentional top-up was granted");
+  } finally {
+    sql(`DELETE FROM ledger WHERE ref LIKE 'beta-${email}-%'`);
+    sql(`DELETE FROM users WHERE email = '${email}' OR email LIKE 'filler-${run}-%'`);
+  }
+});
+
+// Regression (PR #122 review): Create link and Add balance derived the same
+// ref from email+minute, so Add balance +$20 at 12:00:10 followed by Create
+// link $20 at 12:00:40 replayed the top-up and handed back the active link
+// instead of refusing. Each rendered form now carries its own nonce as its
+// ref; only resubmitting that same form replays an issuance. The refusal
+// also reset the amount to $20, so typing $0 to resend a link and accepting
+// the offered form granted $20 — it now carries the typed amount.
+test("admin forms are separate issuances, and the refusal keeps the typed amount", async () => {
+  const email = `forms-${run}@example.com`, ip = `forms${run}`;
+  const cookie = await adminCookie(ip);
+  const page = () => fetch(API + "/admin", { headers: { cookie } }).then((r) => r.text());
+  const opens = async (code) => (await call("/v1/auth/invite", {
+    method: "POST", json: { invite: code }, headers: { "cf-connecting-ip": `forms${Math.random()}` },
+  }));
+  const balanceOf = async (code) => balanceMicro((await opens(code)).data.token);
+
+  // The account exists with no balance yet, so Add balance is on the page.
+  await call("/v1/admin/invites", { method: "POST", token: vars.ADMIN_SECRET, json: { email, balance_usd: 0, ref: `forms-seed-${run}` } });
+  const rendered = approveForms(await page());
+  const nonces = rendered.map((f) => f.fields.nonce);
+  assert.ok(nonces.every(Boolean) && new Set(nonces).size === nonces.length, "every rendered form has a distinct nonce");
+  const create = rendered.find((f) => f.label === "Create link");
+  const add = rendered.find((f) => f.label.startsWith("Add balance") && f.fields.email === email);
+
+  // 12:00:10 — Add balance +$20 from its form.
+  const topped = await (await adminPost({ ...add.fields, balance_usd: "20" }, cookie, ip)).text();
+  const activeCode = topped.match(/join#(inv_[a-f0-9]{32})/)[1];
+  assert.equal(await balanceOf(activeCode), 20_000_000);
+
+  // 12:00:40 — Create link $20 for the same email, same minute, from the
+  // form rendered alongside: a new issuance, refused, no link handed back.
+  const refused = await (await adminPost({ ...create.fields, email, balance_usd: "20" }, cookie, ip)).text();
+  assert.match(refused, /already has an account, so no new invite was created and nothing was granted/);
+  assert.doesNotMatch(refused, /join#inv_/, "the refused Create link returns no active link");
+  assert.equal(await balanceOf(activeCode), 20_000_000, "the refused Create link grants nothing");
+  assert.equal((await opens(activeCode)).status, 200, "the refused Create link does not replace the link");
+
+  // Resubmitting the Add balance form itself replays that one issuance:
+  // same link, no second grant.
+  const replay = await (await adminPost({ ...add.fields, balance_usd: "20" }, cookie, ip)).text();
+  assert.equal(replay.match(/join#(inv_[a-f0-9]{32})/)[1], activeCode);
+  assert.equal(await balanceOf(activeCode), 20_000_000);
+
+  // Typing $0 to resend the link: the refusal's offered form carries $0,
+  // and submitting it as rendered grants nothing.
+  const freshCreate = approveForms(await page()).find((f) => f.label === "Create link");
+  const refusedZero = await (await adminPost({ ...freshCreate.fields, email, balance_usd: "0" }, cookie, ip)).text();
+  const offered = approveForms(refusedZero).find((f) => f.fields.email === email && f.fields.existing_account === "1");
+  assert.equal(offered.fields.balance_usd, "0", "the refusal carries the typed amount, not $20");
+  const resent = await (await adminPost(offered.fields, cookie, ip)).text();
+  const resentCode = resent.match(/join#(inv_[a-f0-9]{32})/)[1];
+  assert.notEqual(resentCode, activeCode);
+  assert.equal(await balanceOf(resentCode), 20_000_000, "resending the link for $0 grants nothing");
+  assert.equal((await opens(activeCode)).status, 401, "the resent link replaces the old one");
+
+  // A form without a nonce (rendered before this page version) grants
+  // nothing instead of getting an invented ref.
+  const stale = await (await adminPost({ email: `stale-${run}@example.com`, balance_usd: "20" }, cookie, ip)).text();
+  assert.match(stale, /out of date, so nothing was granted/);
+  assert.doesNotMatch(stale, /join#inv_/);
+});
+
+// Regression (PR #122 review): admin.mjs printed the ref only after the
+// fetch, so a response lost after the grant landed left no ref to retry
+// with and rerunning granted twice. The ref (and the --ref instruction)
+// now print before the request.
+test("admin.mjs prints the ref before the request, so a lost response retries without granting twice", async () => {
+  const email = `lost-${run}@example.com`;
+  // A proxy that lets the grant land upstream, then drops the response.
+  let landed;
+  const proxy = createServer((req, res) => {
+    let data = "";
+    req.on("data", (c) => (data += c));
+    req.on("end", async () => {
+      const upstream = await fetch(API + req.url, { method: req.method, headers: { authorization: req.headers.authorization }, body: data });
+      landed = await upstream.json();
+      res.socket.destroy();
+    });
+  });
+  await new Promise((ok) => proxy.listen(0, "127.0.0.1", ok));
+  const admin = (api, ...args) => new Promise((resolve) => {
+    const child = spawn(process.execPath,
+      [fileURLToPath(new URL("../admin.mjs", import.meta.url)), "invite", email, ...args],
+      { env: { ...process.env, SPYGLASS_API: api, ADMIN_SECRET: vars.ADMIN_SECRET } });
+    let stdout = "", stderr = "";
+    child.stdout.on("data", (c) => (stdout += c));
+    child.stderr.on("data", (c) => (stderr += c));
+    child.on("close", (status) => resolve({ status, stdout, stderr }));
+  });
+  try {
+    const lost = await admin(`http://127.0.0.1:${proxy.address().port}`, "20");
+    assert.equal(lost.status, 1);
+    assert.equal(landed.balance_usd, 20, "the grant landed even though the response was lost");
+    const ref = lost.stdout.match(/Ref: (\S+)/)[1];
+    assert.match(lost.stdout, new RegExp(`--ref ${ref}`), "the retry instruction is printed before the request");
+    assert.match(lost.stderr, new RegExp(`--ref ${ref}`));
+
+    const retry = await admin(API, "20", "--ref", ref);
+    assert.equal(retry.status, 0, retry.stderr);
+    assert.match(retry.stdout, /Balance: \$20\.00/, "the retry grants nothing twice");
+    assert.equal(retry.stdout.match(/join#(inv_[a-f0-9]{32})/)[1], landed.link.split("#")[1],
+      "the retry returns the same link the lost response carried");
+  } finally {
+    proxy.close();
+  }
 });
 
 test("the join page is one onboard-your-agent pill that copies the prompt", async () => {
@@ -660,7 +937,7 @@ const sqlQuery = (command) => {
   assert.equal(run.status, 0, run.stderr);
   return JSON.parse(run.stdout)[0].results;
 };
-const issue = (email, ref, balance_usd) => call("/v1/admin/invites", { method: "POST", token: vars.ADMIN_SECRET, json: { email, balance_usd, ref } });
+const issue = (email, ref, balance_usd, extra = {}) => call("/v1/admin/invites", { method: "POST", token: vars.ADMIN_SECRET, json: { email, balance_usd, ref, ...extra } });
 const opens = async (link) => (await call("/v1/auth/invite", { method: "POST", json: { invite: link.split("#")[1] }, headers: { "cf-connecting-ip": `open${Math.random()}` } })).status;
 
 test("retention removes terminal job metadata even after a prolonged cron outage", async () => {
@@ -741,15 +1018,71 @@ test("a failed activation keeps neither the grant nor the link, and the same ref
   const first = (await issue(email, `atomic-a-${run}`, 5)).data;
   sql(`CREATE TRIGGER fail_invite BEFORE UPDATE ON users WHEN NEW.invite_ref = '${ref}' BEGIN SELECT RAISE(ABORT, 'boom'); END`);
   try {
-    assert.equal((await issue(email, ref, 10)).status, 500);
+    assert.equal((await issue(email, ref, 10, { existing_account: true })).status, 500);
   } finally {
     sql("DROP TRIGGER fail_invite");
   }
   assert.equal(await opens(first.link), 200);
-  const retry = await issue(email, ref, 10);
+  const retry = await issue(email, ref, 10, { existing_account: true });
   assert.equal(retry.status, 200);
   assert.equal(retry.data.balance_usd, 15);
   assert.equal(await opens(retry.data.link), 200);
+});
+
+// Regression (PR #122 review): a double click's second request could see
+// the account before the grant landed and refuse with account_exists —
+// "nothing was granted" — while the first request granted, inviting a
+// second grant through Add balance. The same ref is one issuance however
+// the requests interleave: both succeed with the same link, one grant.
+test("concurrent invites with the same ref grant once and both return the link", async () => {
+  const email = `double-${run}@example.com`, ref = `double-${run}`;
+  const [a, b] = await Promise.all([issue(email, ref, 20), issue(email, ref, 20)]);
+  assert.equal(a.status, 200, JSON.stringify(a.data));
+  assert.equal(b.status, 200, JSON.stringify(b.data));
+  assert.equal(a.data.link, b.data.link);
+  assert.deepEqual([a.data.account_created, b.data.account_created].sort(), [false, true]);
+  assert.equal(a.data.balance_micro, 20_000_000);
+  assert.equal(b.data.balance_micro, 20_000_000);
+  assert.equal(await opens(a.data.link), 200);
+});
+
+test("concurrent fresh invites with different refs create one account and refuse the other", async () => {
+  const email = `racefresh-${run}@example.com`;
+  const results = await Promise.all([issue(email, `race-a-${run}`, 20), issue(email, `race-b-${run}`, 20)]);
+  assert.deepEqual(results.map((r) => r.status).sort(), [200, 409]);
+  const refused = results.find((r) => r.status === 409);
+  assert.equal(refused.data.error.code, "account_exists");
+  const winner = results.find((r) => r.status === 200);
+  assert.equal(winner.data.account_created, true);
+  assert.equal(winner.data.balance_micro, 20_000_000, "the refused call grants nothing on top");
+  assert.equal(await opens(winner.data.link), 200);
+});
+
+// Regression (PR #122 review): the user row was inserted before the batch,
+// so a batch failure locked the email behind an account with no balance and
+// no link, and every retry said "already has an account". The account is
+// created inside the batch: a failure leaves no trace and the same ref then
+// creates the account for real.
+test("a failed first invite leaves no account behind and the same ref then works", async () => {
+  for (const [name, trigger] of [
+    ["link", (ref) => `CREATE TRIGGER fail_fresh BEFORE UPDATE ON users WHEN NEW.invite_ref = '${ref}' BEGIN SELECT RAISE(ABORT, 'boom'); END`],
+    ["grant", (ref) => `CREATE TRIGGER fail_fresh BEFORE INSERT ON ledger WHEN NEW.ref = '${ref}' BEGIN SELECT RAISE(ABORT, 'boom'); END`],
+  ]) {
+    const email = `fresh-${name}-${run}@example.com`, ref = `fresh-${name}-${run}`;
+    sql(trigger(ref));
+    try {
+      assert.equal((await issue(email, ref, 20)).status, 500);
+    } finally {
+      sql("DROP TRIGGER fail_fresh");
+    }
+    assert.deepEqual(sqlQuery(`SELECT id FROM users WHERE email = '${email}'`), [],
+      `a ${name} failure must not leave an orphan account`);
+    const retry = await issue(email, ref, 20);
+    assert.equal(retry.status, 200, JSON.stringify(retry.data));
+    assert.equal(retry.data.account_created, true);
+    assert.equal(retry.data.balance_micro, 20_000_000);
+    assert.equal(await opens(retry.data.link), 200);
+  }
 });
 
 test("a link that cannot be rebuilt is reported, not replaced or called revoked", async () => {
@@ -760,10 +1093,60 @@ test("a link that cannot be rebuilt is reported, not replaced or called revoked"
     const retry = await issue(email, ref, 4);
     assert.equal(retry.status, 409);
     assert.equal(retry.data.error.code, code);
-    const replacement = await issue(email, `${ref}-new`, 0);
+    const replacement = await issue(email, `${ref}-new`, 0, { existing_account: true });
     assert.equal(replacement.data.balance_usd, 4);
     assert.equal(await opens(replacement.data.link), 200);
   }
+});
+
+// Regression (PR #122 review): if another issuance replaced the link
+// between this call's grant committing and its final check, the call
+// answered 409 invite_revoked — a credit that landed reported as a
+// failure, inviting a second grant. The trigger swaps the link inside the
+// granting transaction, the deterministic form of that interleave: the
+// call now succeeds with link_replaced, and only a retry that starts
+// after the replacement still gets invite_revoked.
+test("a grant whose link is replaced mid-call reports the grant, not a failure", async () => {
+  const email = `midswap-${run}@example.com`, ref = `midswap-${run}`;
+  await issue(email, `midswap-seed-${run}`, 5);
+  sql(`CREATE TRIGGER swap_link AFTER INSERT ON ledger WHEN NEW.ref = '${ref}'
+    BEGIN UPDATE users SET invite_hash = 'replaced-mid-call', invite_ref = 'newer-issuance' WHERE id = NEW.user_id; END`);
+  let granted;
+  try {
+    granted = await issue(email, ref, 10, { existing_account: true });
+  } finally {
+    sql("DROP TRIGGER swap_link");
+  }
+  assert.equal(granted.status, 200, JSON.stringify(granted.data));
+  assert.equal(granted.data.link_replaced, true);
+  assert.equal(granted.data.balance_usd, 15, "the grant landed and is reported");
+  assert.equal(granted.data.emailed, false);
+  assert.match(granted.data.message, /replaced this link while granting/);
+  assert.equal(await opens(granted.data.link), 401, "the replaced link really is dead");
+  const retry = await issue(email, ref, 10, { existing_account: true });
+  assert.equal(retry.status, 409);
+  assert.equal(retry.data.error.code, "invite_revoked", "a retry after the replacement still refuses");
+  const replacement = await issue(email, `${ref}-new`, 0, { existing_account: true });
+  assert.equal(replacement.data.balance_usd, 15, "no second grant was needed to fix the link");
+  assert.equal(await opens(replacement.data.link), 200);
+
+  // admin.mjs surfaces the same truth instead of a dead link to send.
+  const cliEmail = `midswap-cli-${run}@example.com`;
+  await issue(cliEmail, `midswap-cli-seed-${run}`, 5);
+  sql(`CREATE TRIGGER swap_link_cli AFTER INSERT ON ledger WHEN NEW.ref LIKE 'beta-${cliEmail}-%'
+    BEGIN UPDATE users SET invite_hash = 'replaced-mid-call', invite_ref = 'newer-issuance' WHERE id = NEW.user_id; END`);
+  let runCli;
+  try {
+    runCli = spawnSync(process.execPath,
+      [fileURLToPath(new URL("../admin.mjs", import.meta.url)), "invite", cliEmail, "10", "--existing"],
+      { encoding: "utf8", env: { ...process.env, SPYGLASS_API: API, ADMIN_SECRET: vars.ADMIN_SECRET } });
+  } finally {
+    sql("DROP TRIGGER swap_link_cli");
+  }
+  assert.equal(runCli.status, 0, runCli.stderr);
+  assert.match(runCli.stdout, /Balance: \$15\.00/);
+  assert.match(runCli.stdout, /replaced this link while granting/);
+  assert.doesNotMatch(runCli.stdout, /Send this to/);
 });
 
 test("active job list finds an old active job behind newer finished ones", async () => {

@@ -33,11 +33,19 @@ bundled into `src/generated/shore-scene.ts` by `scripts/build-scene.mjs` (git-ig
 clone needs `node scripts/build-scene.mjs` first.
 
 Beta accounts: `POST /v1/admin/invites {email, balance_usd, ref}` returns an invite link (balance_usd defaults to the US$20 beta grant); it needs
-`Authorization: Bearer $ADMIN_SECRET`. Retrying the same active `ref`, email and amount returns the same invite link and does not grant balance
+`Authorization: Bearer $ADMIN_SECRET`. An email is an account: without `existing_account: true` an invite only creates a fresh,
+isolated account (`account_created: true` in the response), and a new `ref` for an email that already has an account returns
+`409 account_exists` — it never silently lands on that account's balance and job history or replaces its link. Pass
+`existing_account: true` only for an intentional top-up or link replacement on that account. The `ref` identifies one
+issuance: every new issuance needs a new `ref` (`api/admin.mjs` generates one per run and prints it before sending,
+so a lost response can be retried with `--ref <ref>` instead of granting twice; each form on the `/admin` page
+carries its own nonce as its ref, so only resubmitting that same form replays an issuance), and retrying the same active `ref`, email and amount returns the same invite link and does not grant balance
 twice. Once a newer invite replaces it, retrying the old `ref` returns `409` and never revives the revoked link;
+if the replacement lands while the granting call is still running, that call instead succeeds with
+`link_replaced: true` — the grant stands, its link is already dead, and the newest link is the one to send.
 reusing a `ref` with different details also returns `409`. Links are signed with `INVITE_SECRET`, or with
 `ADMIN_SECRET` when it is not set. If the key changed, or the ref is from before links were reproducible, a retry
-returns `409`; use a new ref with balance_usd 0 to send a new link. Money is
+returns `409`; use a new ref with balance_usd 0 and `existing_account: true` to send a new link. Money is
 integer microdollars in the ledger (`src/pricing.ts` is the single source of
 truth: video US$6/hour at 1 FPS charged per produced frame, images US$2/1,000,
 discovery included with annotate up to 20 sampled frames and US$0.25 standalone,
