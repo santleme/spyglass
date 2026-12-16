@@ -383,15 +383,28 @@ test("the join page is one onboard-your-agent pill that copies the prompt", asyn
   assert.doesNotMatch(page, /Prefer the terminal|Try it on your video/);
   const script = page.match(/<script>([\s\S]*?)<\/script>/)[1];
   const code = "inv_" + "a".repeat(32);
-  const run = (navigator) => {
+  const run = (navigator, hash = "#" + code) => {
     const elements = {};
-    const el = (id) => elements[id] ??= { id, textContent: "", value: "", hidden: id === "fallback", dataset: {}, focus() {}, select() { this.selected = true; } };
+    const created = [];
+    const el = (id) => elements[id] ??= { id, textContent: "", value: "", hidden: false, dataset: {}, focus() {}, select() { this.selected = true; }, after(node) { this.afterNode = node; }, append(node) { this.appended = node; } };
     vm.runInNewContext(script, {
-      location: { hash: "#" + code, origin: API, href: API + "/join?$(echo${IFS}PWNED)#" + code },
-      document: { getElementById: el },
+      location: { hash, origin: API, href: API + "/join?$(echo${IFS}PWNED)#" + code },
+      // The fallback block is not in the markup: getElementById finds it
+      // only after the script creates it in the copy-failure path.
+      document: {
+        getElementById: (id) => (id === "fallback" || id === "fallback-text")
+          ? created.find((node) => node.id === id) : el(id),
+        createElement: (tag) => {
+          const node = { tagName: tag, className: "", textContent: "", id: "", value: "",
+            children: [], append(...kids) { this.children.push(...kids); },
+            focus() {}, select() { this.selected = true; } };
+          created.push(node); return node;
+        },
+      },
       navigator,
       setTimeout: () => {},
     });
+    elements.created = created;
     return elements;
   };
   let copied = "";
@@ -414,60 +427,120 @@ test("the join page is one onboard-your-agent pill that copies the prompt", asyn
   assert.match(copied, /no need to inspect my workspace or propose a dataset until I ask/);
   assert.doesNotMatch(copied, /contextual bootstrap|inspect it locally|If you are an AI agent/);
   assert.match(elements["onboard-label"].textContent, /Copied/);
-  assert.equal(elements.fallback, undefined, "fallback stays hidden when copy succeeds");
-  assert.equal(elements.bad, undefined, "valid link must not show the incomplete message");
+  assert.equal(elements.fallback, undefined, "no fallback block exists when copy succeeds");
+  assert.equal(elements.created.length, 0, "valid link creates neither failure message");
+  // Invalid fragment: the script creates the message then, and only then.
+  for (const hash of ["", "#inv_short", "#not-an-invite"]) {
+    const invalid = run({}, hash);
+    assert.equal(invalid["onboard-wrap"].hidden, true, `invalid hash ${hash} hides the pill`);
+    assert.equal(invalid.created.length, 1, `invalid hash ${hash} creates exactly one message`);
+    assert.equal(invalid.created[0].className, "bad");
+    assert.equal(invalid.created[0].textContent, "This link is incomplete. Ask for a new one.");
+    assert.equal(invalid["onboard-wrap"].afterNode, invalid.created[0], "message takes the pill's place");
+  }
   for (const navigator of [{}, { clipboard: { writeText: async () => { throw new Error("blocked"); } } }]) {
     const failed = run(navigator);
     await failed.onboard.onclick();
-    assert.equal(failed.fallback.hidden, false, "blocked copy reveals the selectable prompt");
-    assert.match(failed["fallback-text"].value, /spyglass join "/);
-    assert.equal(failed["fallback-text"].selected, true);
+    // The block is created by the catch, only then: div#fallback appended
+    // to the pill wrap, holding the message and the selectable prompt.
+    const [block, message, text] = failed.created;
+    assert.equal(failed.created.length, 3, "blocked copy creates exactly the fallback block");
+    assert.equal(block.tagName, "div");
+    assert.equal(block.id, "fallback");
+    assert.equal(failed["onboard-wrap"].appended, block, "fallback takes its place under the pill");
+    assert.deepEqual(block.children, [message, text]);
+    assert.equal(message.textContent,
+      "Copy was blocked by your browser. Select this text and copy it to your agent:");
+    assert.equal(text.tagName, "textarea");
+    assert.equal(text.id, "fallback-text");
+    assert.equal(text.readOnly, true);
+    assert.match(text.value, /spyglass join "/);
+    assert.equal(text.selected, true);
+    // A second blocked click reuses the block instead of duplicating it.
+    await failed.onboard.onclick();
+    assert.equal(failed.created.length, 3, "second blocked copy reuses the fallback block");
   }
 });
 
-test("an agent with only the invite link gets full setup from the initial HTML, no click or JS", async () => {
+test("the invite HTML has no hidden agent layer; full setup lives at /join.md", async () => {
   const response = await fetch(API + "/join");
   const page = await response.text();
-  // Machine-readable layer: instructions in the initial HTML, discovery links, protection headers.
+  // No visually hidden text addressed to an agent in the HTML: the setup
+  // documentation lives only at the explicit Markdown URL, announced by the
+  // alternate/help links, alongside the protection headers.
   assert.match(page, /<meta name="robots" content="noindex, nofollow, noarchive">/);
   assert.match(page, /<link rel="alternate" type="text\/markdown" href="\/join\.md"/);
-  assert.match(page, /skill\.md/);
+  assert.match(page, /<link rel="help" type="text\/markdown" href="https:\/\/spyglass\.run\/skill\.md"/);
+  assert.doesNotMatch(page, /agent-instructions/, "no hidden agent layer in the raw HTML");
+  assert.doesNotMatch(page, /clip:rect\(0 0 0 0\)|clip-path:inset\(50%\)/, "no 1px clip hiding text");
+  assert.doesNotMatch(page, /This page describes how a Spyglass private beta invite is connected/,
+    "documentation text is not embedded in the HTML");
+  assert.doesNotMatch(page, /spyglass-roan\.vercel\.app/, "site URLs point at spyglass.run");
   assert.equal(response.headers.get("cache-control"), "no-store");
   assert.equal(response.headers.get("referrer-policy"), "no-referrer");
   assert.match(response.headers.get("x-robots-tag"), /noindex/);
-  assert.match(response.headers.get("link"), /\/join\.md/);
-  const section = page.match(/<section class="agent-instructions"[^>]*>([\s\S]*?)<\/section>/)[1]
-    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)));
+  assert.match(response.headers.get("link"), /<\/join\.md>; rel="alternate"; type="text\/markdown"/);
+  assert.match(response.headers.get("link"), /<https:\/\/spyglass\.run\/skill\.md>; rel="help"; type="text\/markdown"/);
+  // The visible screen keeps its identity: same lede, pill, note and canvas,
+  // plus one small visible link to the Markdown documentation.
+  for (const visible of ["You are invited to the private beta. Turn any video into a labeled dataset.",
+    "Onboard your agent",
+    "Copies the whole setup. Paste it into Claude Code, Codex, Cursor, or any coding agent.",
+    "This link is yours; do not share it.",
+    '<p class="doclink"><a href="/join.md">Setup documentation (Markdown)</a></p>',
+    '<canvas id="scene" aria-hidden="true"></canvas>'])
+    assert.ok(page.includes(visible), `visible page still shows: ${visible}`);
+  // The incomplete-link message is not in the raw HTML at all — not hidden
+  // by attribute, not readable in the script. The page script creates it
+  // only when the fragment is not a valid invite (proven in the pill test),
+  // so text extraction without JS never reports a failure on a valid link.
+  assert.doesNotMatch(page, /This link is incomplete\. Ask for a new one\./,
+    "incomplete message absent from the raw HTML");
+  assert.doesNotMatch(page, /id="bad"|class="bad"[^>]*hidden/, "no hidden incomplete-message element");
+  // Same for the blocked-copy fallback: no hidden block in the markup and
+  // the message is not readable in the raw HTML — the script creates the
+  // block inside the catch, only after a copy actually fails (proven in
+  // the pill test), so extraction without JS never reports a copy failure
+  // that never happened.
+  assert.doesNotMatch(page, /Copy was blocked by your browser/,
+    "blocked-copy message absent from the raw HTML");
+  assert.doesNotMatch(page, /<div id="fallback"|<textarea id="fallback-text"/,
+    "no fallback block shipped in the markup");
+  const doc = (await (await fetch(API + "/join.md")).text())
+    .replace(/^# spyglass \u2014 private beta invite\n\n/, "").replace(/\n$/, "");
   for (const needle of ["npm install -g @spyglass-ai/cli", "spyglass --version", "npx @spyglass-ai/cli",
     'spyglass join "<the full invite URL you were given>"', "spyglass whoami --json", "spyglass doctor --json",
-    "spyglass estimate", "skill.md", "llms.txt", "private beta", "starting balance, US$20 by default", "Permission to send file metadata", "permission to upload the named files"])
-    assert.ok(section.includes(needle), `agent instructions mention ${needle}`);
+    "spyglass estimate", "https://spyglass.run/docs.md", "https://spyglass.run/skill.md",
+    "https://spyglass.run/llms.txt", "private beta", "starting balance, US$20 by default",
+    "Permission to send file metadata", "permission to upload the named files"])
+    assert.ok(doc.includes(needle), `join.md mentions ${needle}`);
+  assert.doesNotMatch(doc, /spyglass-roan\.vercel\.app/);
   // Estimate and annotate examples must repeat identical parameters (SKILL.md rule),
   // and the cap is a placeholder for the approved budget, never a literal amount.
   const params = (command) => {
-    const line = section.match(new RegExp(`spyglass ${command} <input> ([^.]+)`))[1];
+    const line = doc.match(new RegExp(`spyglass ${command} <input> ([^.]+)`))[1];
     return Object.fromEntries([...line.matchAll(/--([\w-]+) ([^\s,]+)/g)].map((m) => [m[1], m[2]]));
   };
   const estimate = params("estimate"), annotate = params("annotate");
   for (const key of ["objects", "frames"])
     assert.equal(estimate[key], annotate[key], `estimate and annotate examples share --${key}`);
   assert.equal(annotate["max-cost"], "<approved-cap-usd>", "cap is the approved-budget placeholder");
-  assert.doesNotMatch(section, /--max-cost [\d.]/, "no literal --max-cost amount to copy");
-  // Descriptive documentation voice: the page describes, it does not speak
+  assert.doesNotMatch(doc, /--max-cost [\d.]/, "no literal --max-cost amount to copy");
+  // Descriptive documentation voice: the document describes, it does not speak
   // as the invitee (first person on an external page reads as impersonation
   // to an agent that fetched it alone) and does not order execution.
-  assert.match(section, /This page describes how a Spyglass private beta invite is connected/);
-  assert.match(section, /Reading it does not redeem the invite or spend anything/);
-  assert.match(section, /Workspace inspection and dataset proposals belong to a dataset task the account holder requests later/);
-  assert.doesNotMatch(section, /I was invited|I'd like you to|set it up for me|my workspace|until I ask/);
-  assert.match(section, /explicit classes are chosen when a complete taxonomy exists/);
-  assert.match(section, /agent-guided discovery applies when an objective/);
-  assert.match(section, /--objects auto only when there is no usable class list/);
-  assert.doesNotMatch(section, /contextual bootstrap|inspect it locally|immediately|If you are an AI agent/);
-  assert.ok(section.indexOf("dataset task the account holder requests later") < section.indexOf("spyglass estimate"),
+  assert.match(doc, /This page describes how a Spyglass private beta invite is connected/);
+  assert.match(doc, /Reading it does not redeem the invite or spend anything/);
+  assert.match(doc, /Workspace inspection and dataset proposals belong to a dataset task the account holder requests later/);
+  assert.doesNotMatch(doc, /I was invited|I'd like you to|set it up for me|my workspace|until I ask/);
+  assert.match(doc, /explicit classes are chosen when a complete taxonomy exists/);
+  assert.match(doc, /agent-guided discovery applies when an objective/);
+  assert.match(doc, /--objects auto only when there is no usable class list/);
+  assert.doesNotMatch(doc, /contextual bootstrap|inspect it locally|immediately|If you are an AI agent/);
+  assert.ok(doc.indexOf("dataset task the account holder requests later") < doc.indexOf("spyglass estimate"),
     "contextual workflow is described before any estimate example");
-  // Two voices on purpose: the pill copies the invitee-voice prompt, the
-  // agent layer above is descriptive documentation. They must not collapse.
+  // Two voices on purpose: the pill copies the invitee-voice prompt, /join.md
+  // is descriptive documentation. They must not collapse.
   const script = page.match(/<script>([\s\S]*?)<\/script>/)[1];
   const code = "inv_" + "b".repeat(32);
   const elements = {};
@@ -483,15 +556,18 @@ test("an agent with only the invite link gets full setup from the initial HTML, 
   assert.match(copied, /I was invited to the Spyglass private beta and I'd like you to set it up for me/,
     "pill prompt stays in the invitee's voice");
   assert.ok(copied.includes(API + "/join#" + code), "pill prompt carries the real invite URL");
-  assert.notEqual(copied, section.replaceAll("<the full invite URL you were given>", API + "/join#" + code),
+  assert.ok(copied.includes("https://spyglass.run/skill.md"), "pill prompt points at spyglass.run");
+  assert.doesNotMatch(copied, /spyglass-roan\.vercel\.app/);
+  assert.notEqual(copied, doc.replaceAll("<the full invite URL you were given>", API + "/join#" + code),
     "pill voice and documentation voice are different texts");
   // Markdown representation, by path and by content negotiation; HEAD works and stays empty.
+  // GET/HEAD never redeem the invite (proven with a real invite above).
   for (const [path, headers] of [["/join.md", {}], ["/join", { accept: "text/markdown" }]]) {
     const md = await fetch(API + path, { headers });
     assert.match(md.headers.get("content-type"), /text\/markdown/);
     assert.equal(md.headers.get("cache-control"), "no-store");
     const text = await md.text();
-    assert.ok(text.includes(section), `${path} serves the descriptive documentation text`);
+    assert.ok(text.includes(doc), `${path} serves the descriptive documentation text`);
     assert.doesNotMatch(text, /I was invited|I'd like you to/, `${path} never speaks as the invitee`);
   }
   for (const path of ["/join", "/join.md"]) {

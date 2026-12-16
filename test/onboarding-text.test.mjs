@@ -5,9 +5,11 @@ import test from "node:test";
 
 // Onboarding text guards (2026-12-16 audit): two voices. The pill prompt is
 // written in the invitee's voice — the human pasting it into their own agent
-// is the authorization. The hidden agent layer and /join.md are descriptive
+// is the authorization. /join.md is descriptive
 // documentation, because first-person text on an external page reads as the
-// page impersonating the user. The page instructs nobody, setup never inspects the
+// page impersonating the user. The HTML carries no hidden agent layer: the
+// documentation lives only at the explicit Markdown URL, announced via the
+// alternate/help links. The page instructs nobody, setup never inspects the
 // workspace proactively, and the main instructions install from the official
 // npm package, never pipe-to-shell. These patterns are what agent safety
 // layers flag as prompt injection; keep them out.
@@ -55,7 +57,22 @@ test("join.md documentation voice never speaks as the invitee", () => {
   assert.doesNotMatch(api, /location\.href/);
   assert.match(doc, /Workspace inspection and dataset proposals belong to a dataset task the account holder requests later/);
   assert.doesNotMatch(doc, /I was invited|I'd like you to|set it up for me|my workspace|until I ask|inspect it locally|immediately/);
-  // The descriptive text is what the hidden layer and /join.md serve.
-  assert.match(api, /escape\(JOIN_DOC\)/);
+  // The descriptive text is served only as Markdown, announced by the
+  // alternate/help links — never as a visually hidden layer in the HTML.
   assert.match(api, /JOIN_MARKDOWN = `# spyglass — private beta invite\\n\\n\$\{JOIN_DOC\}/);
+  assert.match(api, /<link rel="alternate" type="text\/markdown" href="\/join\.md"/);
+  // Visible signpost to the Markdown doc, and no incomplete-link message
+  // shipped hidden in the markup: the script creates it only for an
+  // invalid fragment, so raw-HTML text extraction never sees it.
+  assert.match(api, /<p class="doclink"><a href="\/join\.md">Setup documentation \(Markdown\)<\/a><\/p>/);
+  assert.doesNotMatch(api, /<p class="bad" id="bad" hidden>/);
+  // Blocked-copy fallback likewise: no hidden block, message not readable
+  // in the served HTML; the script creates it inside the catch.
+  assert.doesNotMatch(api, /<div id="fallback" hidden>/);
+  assert.doesNotMatch(api, /Copy was blocked by your browser/);
+  assert.match(api, /document\.createElement\("p"\)/);
+  assert.doesNotMatch(api, /agent-instructions/);
+  assert.doesNotMatch(api, /escape\(JOIN_DOC\)/);
+  assert.match(api, /const SITE = "https:\/\/spyglass\.run";/);
+  assert.doesNotMatch(api, /spyglass-roan\.vercel\.app/);
 });
