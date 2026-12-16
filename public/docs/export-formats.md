@@ -14,7 +14,7 @@ spyglass annotate ./video.mp4 --objects "hand" --format yolo-seg --max-cost 0.50
 
 ## COCO
 
-One `annotations.json` describes every image and every object. Each object has its `bbox` as `[x, y, width, height]` in pixels, its mask as RLE, and its score. `category_id` starts at `1`, in the order of `--objects`.
+One `annotations.json` describes every image and every object. Each object has its `bbox` as `[x, y, width, height]` in pixels, its mask as RLE, and its score. Boxes are clipped to the image bounds: an object cut off by the frame gets the box of its visible part, in COCO, YOLO, the manifest and the preview alike (counted in `sanitization.boxes_clipped_to_image`); the mask and area stay exact. `category_id` starts at `1`, in the order of `--objects`.
 
 ## YOLO
 

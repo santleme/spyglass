@@ -6,6 +6,8 @@ import cv2
 import numpy as np
 from pycocotools import mask as coco_mask
 
+from .sanitize import clip_box
+
 FORMATS = ("coco", "yolo", "yolo-seg")
 
 
@@ -294,7 +296,13 @@ def yolo_lines(detections, width, height, segmentation):
                 continue
             values = [clamp(v / (width if i % 2 == 0 else height)) for i, v in enumerate(points)]
         else:
-            x0, y0, x1, y1 = d["box"]
+            # The sanitizer already clipped (and counted) this box;
+            # re-applying the same rule keeps a direct export call
+            # from writing a box past the edge. Clipping the corners
+            # first is what makes the normalised centre/size describe
+            # the visible part — clamping centre and size separately
+            # (the clamp below) cannot.
+            x0, y0, x1, y1 = clip_box(d["box"], width, height)
             values = [clamp((x0 + x1) / 2 / width), clamp((y0 + y1) / 2 / height),
                       clamp((x1 - x0) / width), clamp((y1 - y0) / height)]
         lines.append(" ".join([str(d["class_id"]), *(f"{v:.6f}" for v in values)]))
@@ -309,7 +317,10 @@ def coco(classes, records):
     for image_id, (file_name, width, height, detections) in enumerate(records, 1):
         out["images"].append({"id": image_id, "file_name": file_name, "width": width, "height": height})
         for d in detections:
-            x0, y0, x1, y1 = d["box"]
+            # Same safeguard as yolo_lines: sanitizer-clipped already,
+            # clipped again here so COCO never carries a box past the
+            # edge. Mask RLE and area below stay exact and untouched.
+            x0, y0, x1, y1 = clip_box(d["box"], width, height)
             out["annotations"].append({
                 "id": len(out["annotations"]) + 1, "image_id": image_id, "category_id": d["class_id"] + 1,
                 "bbox": [x0, y0, x1 - x0, y1 - y0], "segmentation": rle(d["mask"]),

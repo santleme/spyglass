@@ -11,14 +11,18 @@ Two levels, deliberately separated:
 
 - Structural integrity (blocking): referenced files exist, IDs are unique
   and references resolve, class IDs are in range, coordinates are finite
-  and valid, boxes are non-degenerate, RLE masks and polygons are valid,
-  and counts agree across the annotation files, manifest and report.
-  A failure here means the artifact itself is corrupt; the job fails and
-  nothing is delivered or charged.
+  and valid, boxes are non-degenerate and inside the image, RLE masks
+  and polygons are valid, and counts agree across the annotation files,
+  manifest and report. A failure here means the artifact itself is
+  corrupt; the job fails and nothing is delivered or charged. Boxes
+  past the edge belong here, not in warnings: the sanitizer clips every
+  delivered box to the visible part, so one past the edge in the
+  written files is a regression or corruption, and delivering it with
+  a warning is how invalid boxes once shipped.
 - Statistical quality (warnings only): empty images, classes without
-  annotations, class imbalance, exact-duplicate image files, boxes
-  extending past the image edge. Negative images, rare classes and a
-  dataset with zero detections are legitimate and never block delivery.
+  annotations, class imbalance, exact-duplicate image files. Negative
+  images, rare classes and a dataset with zero detections are
+  legitimate and never block delivery.
 """
 
 import hashlib
@@ -107,16 +111,25 @@ def _safe_relative(output, relative):
     return path if path.is_relative_to(output.resolve()) else None
 
 
-def _check_box(box, width, height, where, issues, beyond):
-    """COCO/manifest pixel box [x, y, w, h] or [x0, y0, x1, y1] already normalised to xywh."""
+def _check_box(box, width, height, where, issues, count_beyond=True):
+    """COCO/manifest pixel box [x, y, w, h] or [x0, y0, x1, y1] already normalised to xywh.
+
+    count_beyond=False for the manifest copy of a box the annotation
+    file also carries (COCO/YOLO): the delivered box is judged once,
+    where it is delivered, not once per file that repeats it. For
+    YOLO-seg the label carries a polygon, not a box, so the manifest
+    box is the only one and is judged there."""
     if not (isinstance(box, list) and len(box) == 4 and all(_is_number(v) for v in box)):
         issues.error("invalid_box", f"{where}: box must be four finite numbers, got {box!r}")
         return
     x, y, w, h = box
     if w <= 0 or h <= 0:
         issues.error("degenerate_box", f"{where}: box has non-positive area (w={w}, h={h})")
-    if x < -_EPS or y < -_EPS or x + w > width + _EPS or y + h > height + _EPS:
-        beyond.append(where)
+    if count_beyond and (x < -_EPS or y < -_EPS
+                         or x + w > width + _EPS or y + h > height + _EPS):
+        issues.error("box_extends_beyond_image",
+                     f"{where}: box [{x}, {y}, {w}, {h}] extends past the "
+                     f"{width}x{height} image edge")
 
 
 def _rle_runs(counts):
@@ -193,7 +206,41 @@ def _check_polygon(points, width, height, where, issues):
         issues.error("invalid_polygon", f"{where}: polygon has zero area")
 
 
-def _manifest_images(output, manifest, classes, issues, beyond):
+def _boxes_match(delivered, repeated, tolerance):
+    """Same multiset of (class, box), each pair within tolerance.
+
+    Not a sorted elementwise compare: float reconstruction (COCO
+    x+w, YOLO centre/size) moves a corner by ~1e-15..1e-6 of the
+    image, enough to flip the sort order of boxes sharing an edge
+    and pair each box with the wrong twin. Bucket by class and 1px
+    cell of the top-left corner (tolerance is far below 1px for any
+    real image), then match greedily inside the neighbouring cells.
+    """
+    buckets = {}
+    for class_id, box in delivered:
+        key = (class_id, int(box[0] // 1), int(box[1] // 1))
+        buckets.setdefault(key, []).append(box)
+    for class_id, box in repeated:
+        cell_x, cell_y = int(box[0] // 1), int(box[1] // 1)
+        matched = None
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for candidate in buckets.get((class_id, cell_x + dx, cell_y + dy), []):
+                    if all(abs(a - b) <= tolerance
+                           for a, b in zip(candidate, box, strict=True)):
+                        matched = candidate
+                        break
+                if matched is not None:
+                    break
+            if matched is not None:
+                break
+        if matched is None:
+            return False
+        buckets[(class_id, int(matched[0] // 1), int(matched[1] // 1))].remove(matched)
+    return True
+
+
+def _manifest_images(output, manifest, classes, issues, count_beyond):
     """Per-image facts from manifest.json, cross-checked against the files on disk."""
     entries = manifest.get("images")
     if not isinstance(entries, list) or not entries:
@@ -233,6 +280,7 @@ def _manifest_images(output, manifest, classes, issues, beyond):
         if not isinstance(objects, list):
             issues.error("invalid_manifest", f"{name}: manifest objects must be a list")
             objects = []
+        boxes = []
         for obj in objects:
             if not isinstance(obj, dict) or not _is_int(obj.get("class_id")) \
                     or not 0 <= obj["class_id"] < len(classes):
@@ -245,7 +293,9 @@ def _manifest_images(output, manifest, classes, issues, beyond):
             box = obj.get("box_xyxy")
             if isinstance(box, list) and len(box) == 4 and all(_is_number(v) for v in box):
                 _check_box([box[0], box[1], box[2] - box[0], box[3] - box[1]], width, height,
-                           f"{name} manifest object", issues, beyond)
+                           f"{name} manifest object", issues,
+                           count_beyond=count_beyond)
+                boxes.append((obj["class_id"], [float(v) for v in box]))
             else:
                 issues.error("invalid_box", f"{name}: manifest box_xyxy must be four finite numbers")
         dropped = entry.get("dropped_detections", 0)
@@ -264,7 +314,7 @@ def _manifest_images(output, manifest, classes, issues, beyond):
                          f"{name}: lost detections to sanitization but not flagged "
                          "potentially_incomplete")
         images.append({"name": name, "path": path, "width": width, "height": height,
-                       "objects": len(objects), "dropped": dropped,
+                       "objects": len(objects), "boxes": boxes, "dropped": dropped,
                        "potentially_incomplete": potentially_incomplete,
                        "per_class": Counter(o["class_id"] for o in objects
                                             if isinstance(o, dict) and _is_int(o.get("class_id"))
@@ -276,7 +326,7 @@ def _manifest_images(output, manifest, classes, issues, beyond):
     return images
 
 
-def _check_coco(output, classes, images, issues, beyond):
+def _check_coco(output, classes, images, issues):
     coco = _load_json(output / "annotations.json", issues)
     if coco is None:
         return None
@@ -324,6 +374,7 @@ def _check_coco(output, classes, images, issues, beyond):
         issues.error("invalid_coco", "annotations.json annotations must be a list")
         return None
     seen_ids, per_image, per_class = set(), Counter(), Counter()
+    boxes = {}
     for ann in annotations:
         if not isinstance(ann, dict):
             issues.error("invalid_coco", f"COCO annotation is not an object: {ann!r}")
@@ -346,7 +397,12 @@ def _check_coco(output, classes, images, issues, beyond):
             continue
         per_image[image["file_name"]] += 1
         per_class[class_of[ann["category_id"]]] += 1
-        _check_box(ann.get("bbox"), width, height, where, issues, beyond)
+        _check_box(ann.get("bbox"), width, height, where, issues)
+        bbox = ann.get("bbox")
+        if isinstance(bbox, list) and len(bbox) == 4 and all(_is_number(v) for v in bbox):
+            boxes.setdefault(image["file_name"], []).append(
+                (class_of[ann["category_id"]],
+                 [bbox[0], bbox[1], bbox[0] + bbox[2], bbox[1] + bbox[3]]))
         if not (_is_number(ann.get("area")) and ann["area"] >= 0):
             issues.error("invalid_area", f"{where}: area {ann.get('area')!r} is not a finite non-negative number")
         if ann.get("iscrowd") not in (0, 1):
@@ -361,7 +417,8 @@ def _check_coco(output, classes, images, issues, beyond):
                 _check_polygon(polygon, width, height, where, issues)
         else:
             issues.error("invalid_segmentation", f"{where}: segmentation is missing or malformed")
-    return {"total": len(annotations), "per_image": per_image, "per_class": per_class}
+    return {"total": len(annotations), "per_image": per_image,
+            "per_class": per_class, "boxes": boxes, "box_tolerance": 1e-6}
 
 
 def _yaml_names(output, issues):
@@ -389,7 +446,7 @@ def _yaml_names(output, issues):
     return [names[i] for i in range(len(names))]
 
 
-def _check_yolo(output, fmt, classes, images, issues, beyond):
+def _check_yolo(output, fmt, classes, images, issues):
     names = _yaml_names(output, issues)
     if names is not None and names != classes:
         issues.error("class_mismatch", f"data.yaml names {names} do not match manifest classes {classes}")
@@ -402,6 +459,7 @@ def _check_yolo(output, fmt, classes, images, issues, beyond):
     for extra in sorted(on_disk - set(expected)):
         issues.error("unlisted_label", f"{extra} is on disk but has no matching image")
     total, per_image, per_class = 0, Counter(), Counter()
+    boxes = {}
     for relative, image in expected.items():
         path = output / relative
         if not path.is_file():
@@ -439,7 +497,17 @@ def _check_yolo(output, fmt, classes, images, issues, beyond):
                     issues.error("degenerate_box", f"{where}: box has non-positive area (w={w}, h={h})")
                     continue
                 if cx - w / 2 < -_EPS or cy - h / 2 < -_EPS or cx + w / 2 > 1 + _EPS or cy + h / 2 > 1 + _EPS:
-                    beyond.append(where)
+                    issues.error("box_extends_beyond_image",
+                                 f"{where}: box extends past the image edge "
+                                 f"(cx={cx}, cy={cy}, w={w}, h={h})")
+                # Back to pixels for the manifest cross-check. The
+                # 6-decimal label rounding moves a corner by at most
+                # ~1e-6 of the image size; box_tolerance covers it.
+                boxes.setdefault(image["name"], []).append(
+                    (class_id, [(cx - w / 2) * image["width"],
+                                (cy - h / 2) * image["height"],
+                                (cx + w / 2) * image["width"],
+                                (cy + h / 2) * image["height"]]))
             else:
                 if len(coords) < 6 or len(coords) % 2:
                     issues.error("invalid_polygon",
@@ -458,10 +526,12 @@ def _check_yolo(output, fmt, classes, images, issues, beyond):
             per_class[class_id] += 1
         per_image[image["name"]] = count
         total += count
-    return {"total": total, "per_image": per_image, "per_class": per_class}
+    tolerance = 2e-6 * max((max(i["width"], i["height"]) for i in images), default=1)
+    return {"total": total, "per_image": per_image, "per_class": per_class,
+            "boxes": boxes, "box_tolerance": tolerance}
 
 
-def _warnings(images, classes, per_class, beyond, issues):
+def _warnings(images, classes, per_class, issues):
     total = sum(per_class.values())
     empty = [image["name"] for image in images if image["objects"] == 0]
     incomplete = [image["name"] for image in images if image.get("potentially_incomplete")]
@@ -488,9 +558,6 @@ def _warnings(images, classes, per_class, beyond, issues):
     if len(present) > 1 and max(present) >= 10 * min(present):
         issues.warning("class_imbalance",
                        f"largest class has {max(present)} annotations, smallest present class {min(present)}")
-    if beyond:
-        issues.warning("box_extends_beyond_image",
-                       f"{len(beyond)} boxes extend past the image edge (first: {beyond[0]})")
     # Exact-duplicate image files: hash only same-size candidates.
     by_size = {}
     for image in images:
@@ -521,7 +588,7 @@ def validate_dataset(output):
     """
     started = time.monotonic()
     output = Path(output)
-    issues, beyond = _Issues(), []
+    issues = _Issues()
     manifest = _load_json(output / "manifest.json", issues) or {}
     report = _load_json(output / "report.json", issues) or {}
     fmt = manifest.get("format")
@@ -534,12 +601,16 @@ def validate_dataset(output):
     elif len(set(classes)) != len(classes):
         issues.error("duplicate_class", f"manifest classes are not distinct: {classes}")
 
-    images = _manifest_images(output, manifest, classes, issues, beyond) if classes else []
+    # The manifest repeats every delivered box; judge it there only
+    # for YOLO-seg, whose labels carry polygons instead of boxes.
+    # COCO/YOLO boxes are judged in the annotation file, once each.
+    images = _manifest_images(output, manifest, classes, issues,
+                              count_beyond=fmt == "yolo-seg") if classes else []
     counted = None
     if fmt == "coco" and classes:
-        counted = _check_coco(output, classes, images, issues, beyond)
+        counted = _check_coco(output, classes, images, issues)
     elif fmt in ("yolo", "yolo-seg") and classes:
-        counted = _check_yolo(output, fmt, classes, images, issues, beyond)
+        counted = _check_yolo(output, fmt, classes, images, issues)
 
     manifest_total = sum(image["objects"] for image in images)
     manifest_per_class = Counter()
@@ -559,6 +630,21 @@ def validate_dataset(output):
                 issues.error("count_mismatch",
                              f"class {name}: annotation files hold {counted['per_class'].get(index, 0)}, "
                              f"manifest holds {manifest_per_class.get(index, 0)}")
+        # The manifest repeats every delivered box. Judging the
+        # annotation copy once (above) is only sound if the manifest
+        # copy is the same box, so prove that here: same multiset of
+        # (class, box) per image, order-free. YOLO-seg has no label
+        # box to compare; its manifest box was judged directly.
+        if fmt in ("coco", "yolo"):
+            for image in images:
+                delivered = counted["boxes"].get(image["name"], [])
+                if len(delivered) != len(image["boxes"]):
+                    continue  # count_mismatch above already names it
+                if not _boxes_match(delivered, image["boxes"],
+                                    counted["box_tolerance"]):
+                    issues.error("box_mismatch",
+                                 f"{image['name']}: manifest boxes do not match "
+                                 "the annotation boxes")
 
     # Report correspondence: the report must describe the files delivered.
     if report.get("images") != len(images):
@@ -668,7 +754,7 @@ def validate_dataset(output):
     if not isinstance(evaluation_ready, bool):
         evaluation_ready = False
 
-    _warnings(images, classes, manifest_per_class, beyond, issues)
+    _warnings(images, classes, manifest_per_class, issues)
     issues.finish()
     passed = not issues.errors
     return {

@@ -2,11 +2,11 @@
   "$schema": "https://schemas.agentskills.io/discovery/0.2.0/schema.json",
   "skills": [
     {
+      "description": "Set up Spyglass and turn images or videos into annotated computer vision datasets. For dataset requests, read the authorized workspace locally, infer the workflow from evidence and ask only for decisions or permissions that cannot be inferred.",
+      "digest": "sha256:a0dd7cf050da078645acd735d8b034b90e0503480b028b670310351037cbc383",
       "name": "spyglass",
       "type": "skill-md",
-      "description": "Set up Spyglass and turn images or videos into annotated computer vision datasets. For dataset requests, read the authorized workspace locally, infer the workflow from evidence and ask only for decisions or permissions that cannot be inferred.",
-      "url": "https://spyglass.run/skill.md",
-      "digest": "sha256:493a3b4509660703eb5035bcd3dfd76e44bd6fdc7c95ae4382ae25418f121efa"
+      "url": "https://spyglass.run/skill.md"
     }
   ]
 }

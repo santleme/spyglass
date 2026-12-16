@@ -2,10 +2,23 @@
 
 One structurally invalid annotation must not sink a whole job, and must
 never be silently repaired either: it is dropped as-is and recorded
-(reason, class, image). What survives is exported untouched — no
-coordinate, mask or score is ever corrected here. Corruption of the
-written artifact itself is a different family and stays the strict
-read-only validator's job (validate.py), which still blocks delivery.
+(reason, class, image). What survives is exported untouched — no mask
+or score is ever corrected here. Corruption of the written artifact
+itself is a different family and stays the strict read-only
+validator's job (validate.py), which still blocks delivery.
+
+One deliberate, recorded exception: the box. For an object cut off by
+the frame the model estimates an extent past the visible image, so its
+box can cross the edge while the mask (which cannot) stays inside.
+A delivered box must describe the visible part, so a surviving box is
+clipped to the image bounds here — the single gate every format,
+the manifest and the preview read from — and the number clipped is
+recorded in the report block, never silent. The box is clipped, not
+re-derived from the mask: the model's box and the mask extent are
+different measurements, and swapping one for the other would move
+every box in the dataset, not just the ones past the edge. A box with
+no overlap at all is not clipped into existence; it drops as
+box_outside_image, as before.
 
 Any image that lost detections here is potentially incomplete — all of
 them (never a genuine negative) or only some (the survivors may not be
@@ -24,6 +37,19 @@ def _is_int(value):
 
 def _is_number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def clip_box(box, width, height):
+    """[x0, y0, x1, y1] clipped to the image bounds, as floats.
+
+    The single clipping rule: the sanitizer applies and counts it, the
+    exporter re-applies it as a safeguard so a direct export call
+    cannot write a box past the edge either. Idempotent."""
+    x0, y0, x1, y1 = box
+    return [min(max(float(x0), 0.0), float(width)),
+            min(max(float(y0), 0.0), float(height)),
+            min(max(float(x1), 0.0), float(width)),
+            min(max(float(y1), 0.0), float(height))]
 
 
 def _mask_nonempty(mask, width, height):
@@ -94,6 +120,7 @@ class Sanitizer:
     def __init__(self, classes):
         self.classes = list(classes)
         self.dropped_total = 0
+        self.boxes_clipped = 0
         self.by_reason = Counter()
         self.by_class = Counter()
         self._records = Counter()  # (image, class_id, reason) -> count
@@ -105,13 +132,23 @@ class Sanitizer:
         self.polygon_drops = []
 
     def sanitize(self, detections, image_name, width, height, fmt, polygon_fn=None):
-        """Surviving detections, untouched; invalid ones recorded as drops."""
+        """Surviving detections (box clipped to the image, counted);
+        invalid ones recorded as drops."""
         kept = []
         dropped_here = 0
         for detection in detections or []:
             reason, points, conversion = _drop_reason(
                 detection, self.classes, width, height, fmt, polygon_fn)
             if reason is None:
+                # _drop_reason already proved overlap (box_outside_image
+                # otherwise), so the clipped box keeps positive area:
+                # min(x1, width) > max(x0, 0) whenever x1 > x0 and the
+                # box overlaps. Clip before anything downstream —
+                # export, manifest, preview — reads the box.
+                clipped = clip_box(detection["box"], width, height)
+                if clipped != [float(v) for v in detection["box"]]:
+                    self.boxes_clipped += 1
+                    detection["box"] = clipped
                 if points is not None:
                     detection["_polygon_points"] = points
                     detection["_polygon_conversion"] = conversion
@@ -146,6 +183,7 @@ class Sanitizer:
         ]
         return {
             "dropped_total": self.dropped_total,
+            "boxes_clipped_to_image": self.boxes_clipped,
             "dropped_by_reason": dict(sorted(self.by_reason.items())),
             "dropped_by_class": {name: count for name, count
                                  in sorted(self.by_class.items(), key=lambda kv: str(kv[0]))},

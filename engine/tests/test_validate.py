@@ -423,3 +423,160 @@ def test_yolo_seg_polygon_verdict_matches_exporter_on_adversarial_masks(images, 
         assert (report["objects"] == 2) is survives, index
         label = (out / "labels" / "000000.txt").read_text()
         assert bool(label.strip()) is survives, index
+
+
+# --- Box clipping: the model estimates past the frame for cut-off
+# objects; the delivered box must describe the visible part. ---
+
+_EDGE_BOXES = [
+    ((-5.0, 10.0, 60.0, 30.0), [0.0, 10.0, 60.0, 30.0]),      # left
+    ((20.0, -3.0, 60.0, 30.0), [20.0, 0.0, 60.0, 30.0]),      # top
+    ((20.0, 10.0, 105.0, 30.0), [20.0, 10.0, 100.0, 30.0]),   # right
+    ((20.0, 10.0, 60.0, 85.0), [20.0, 10.0, 60.0, 80.0]),     # bottom
+    ((-5.0, -3.0, 105.0, 85.0), [0.0, 0.0, 100.0, 80.0]),     # every edge / corner
+]
+
+
+@pytest.mark.parametrize("fmt", ["coco", "yolo", "yolo-seg"])
+def test_boxes_past_every_edge_are_clipped_consistently(images, tmp_path, fmt):
+    # Fresh detections per call: the sanitizer clips in place, and a
+    # shared object would arrive pre-clipped on the second image.
+    predict = lambda image, concepts: [_detection(box=box) for box, _ in _EDGE_BOXES]  # noqa: E731
+    out, report = build(images, tmp_path, fmt, predict=predict, concepts=("hand",))
+    assert report["validation"]["status"] == "passed"
+    assert report["objects"] == 2 * len(_EDGE_BOXES)
+    sanitization = report["sanitization"]
+    assert sanitization["dropped_total"] == 0
+    assert sanitization["boxes_clipped_to_image"] == 2 * len(_EDGE_BOXES)
+    assert any("clipped to the visible part" in line for line in report["limitations"])
+    assert "box_extends_beyond_image" not in \
+        {w["code"] for w in report["validation"]["warnings"]}
+    manifest = json.loads((out / "manifest.json").read_text())
+    for entry in manifest["images"]:
+        assert [o["box_xyxy"] for o in entry["objects"]] == \
+            [clipped for _, clipped in _EDGE_BOXES]
+    assert report["preview"] == "preview.jpg" and (out / "preview.jpg").exists()
+    if fmt == "coco":
+        annotations = json.loads((out / "annotations.json").read_text())["annotations"]
+        for ann, (_, clipped) in zip(annotations, _EDGE_BOXES * 2, strict=True):
+            x0, y0, x1, y1 = clipped
+            assert ann["bbox"] == [x0, y0, x1 - x0, y1 - y0]
+            # Mask and area are the exact, untouched measurement.
+            assert ann["area"] == 20 * 40
+    elif fmt == "yolo":
+        lines = (out / "labels" / "000000.txt").read_text().splitlines()
+        assert len(lines) == len(_EDGE_BOXES)
+        for line, (_, clipped) in zip(lines, _EDGE_BOXES, strict=True):
+            cx, cy, w, h = (float(v) for v in line.split()[1:])
+            x0, y0, x1, y1 = clipped
+            assert cx - w / 2 == pytest.approx(x0 / 100, abs=1e-6)
+            assert cx + w / 2 == pytest.approx(x1 / 100, abs=1e-6)
+            assert cy - h / 2 == pytest.approx(y0 / 80, abs=1e-6)
+            assert cy + h / 2 == pytest.approx(y1 / 80, abs=1e-6)
+    else:
+        for line in (out / "labels" / "000000.txt").read_text().splitlines():
+            coords = [float(v) for v in line.split()[1:]]
+            assert all(0.0 <= v <= 1.0 for v in coords)
+
+
+def test_box_inside_or_exactly_at_the_edge_is_untouched_and_uncounted(images, tmp_path):
+    boxes = [(20.0, 10.0, 60.0, 30.0), (0.0, 0.0, 100.0, 80.0)]
+    predict = lambda image, concepts: [_detection(box=box) for box in boxes]  # noqa: E731
+    out, report = build(images, tmp_path, "coco", predict=predict, concepts=("hand",))
+    assert report["sanitization"]["boxes_clipped_to_image"] == 0
+    assert not any("clipped" in line for line in report["limitations"])
+    manifest = json.loads((out / "manifest.json").read_text())
+    assert [o["box_xyxy"] for o in manifest["images"][0]["objects"]] == \
+        [list(box) for box in boxes]
+
+
+def test_one_pixel_and_subpixel_slivers_survive_clipping(images, tmp_path):
+    # A sliver of visible object is still an object: clipping must not
+    # degenerate it away.
+    boxes = [(99.0, 10.0, 105.0, 30.0),    # 1px wide at the right edge
+             (-5.0, 10.0, 1.0, 30.0),      # 1px wide at the left edge
+             (20.0, 79.0, 60.0, 90.0),     # 1px tall at the bottom
+             (99.5, 10.0, 100.5, 30.0)]    # sub-pixel visible width
+    predict = lambda image, concepts: [_detection(box=box) for box in boxes]  # noqa: E731
+    out, report = build(images, tmp_path, "coco", predict=predict, concepts=("hand",))
+    assert report["validation"]["status"] == "passed"
+    assert report["objects"] == 2 * len(boxes)
+    manifest = json.loads((out / "manifest.json").read_text())
+    clipped = [o["box_xyxy"] for o in manifest["images"][0]["objects"]]
+    assert clipped == [[99.0, 10.0, 100.0, 30.0], [0.0, 10.0, 1.0, 30.0],
+                       [20.0, 79.0, 60.0, 80.0], [99.5, 10.0, 100.0, 30.0]]
+
+
+def test_box_with_no_overlap_drops_instead_of_clipping_to_degenerate(images, tmp_path):
+    # Fully outside on each side, in the corner, and flush against the
+    # edge from outside: clipping any of these would degenerate to
+    # zero area, so they drop as box_outside_image, recorded.
+    boxes = [(-50.0, 10.0, -1.0, 30.0), (101.0, 10.0, 150.0, 30.0),
+             (20.0, -50.0, 60.0, -1.0), (20.0, 81.0, 60.0, 120.0),
+             (101.0, 81.0, 150.0, 120.0),
+             (-50.0, 10.0, 0.0, 30.0), (100.0, 10.0, 150.0, 30.0)]
+    predict = lambda image, concepts: [_detection(box=box) for box in boxes]  # noqa: E731
+    out, report = build(images, tmp_path, "coco", predict=predict, concepts=("hand",))
+    assert report["validation"]["status"] == "passed"
+    assert report["objects"] == 0
+    assert report["sanitization"]["dropped_by_reason"] == \
+        {"box_outside_image": 2 * len(boxes)}
+    assert report["sanitization"]["boxes_clipped_to_image"] == 0
+    assert len(report["images_emptied_by_sanitization"]) == 2
+
+
+def _beyond_errors(validation):
+    return [e for e in validation["errors"] if e["code"] == "box_extends_beyond_image"]
+
+
+def test_validator_counts_a_beyond_box_once_and_blocks(images, tmp_path):
+    # The same delivered box repeated in manifest and annotations was
+    # once counted twice (392 real boxes reported as 784). It is
+    # judged once, where it is delivered — and it blocks: the
+    # sanitizer clips, so a beyond box in the written files is
+    # corruption, not a statistical warning.
+    out, _ = build(images, tmp_path, "coco", concepts=("hand",))
+    rewrite(out / "annotations.json",
+            lambda d: d["annotations"][0].update(bbox=[-5.0, 10.0, 65.0, 20.0]))
+    rewrite(out / "manifest.json",
+            lambda d: d["images"][0]["objects"][0].update(
+                box_xyxy=[-5.0, 10.0, 60.0, 30.0]))
+    validation = validate_dataset(out)
+    assert validation["status"] == "failed"
+    assert len(_beyond_errors(validation)) == 1
+    assert "box_mismatch" not in codes(validation)  # copies agree; both are beyond
+
+
+def test_validator_manifest_only_beyond_box_is_a_mismatch(images, tmp_path):
+    # Judging the annotation copy once is sound only because the
+    # manifest copy must be the same box: a manifest box past the
+    # edge beside an inside annotation box is caught as divergence.
+    out, _ = build(images, tmp_path, "coco", concepts=("hand",))
+    rewrite(out / "manifest.json",
+            lambda d: d["images"][0]["objects"][0].update(
+                box_xyxy=[-5.0, 10.0, 60.0, 30.0]))
+    validation = validate_dataset(out)
+    assert validation["status"] == "failed"
+    assert _beyond_errors(validation) == []
+    assert "box_mismatch" in codes(validation)
+
+
+def test_validator_yolo_beyond_box_blocks_once(images, tmp_path):
+    out, _ = build(images, tmp_path, "yolo", concepts=("hand",))
+    label = out / "labels" / "000000.txt"
+    label.write_text("0 0.950000 0.500000 0.200000 0.250000\n")  # right edge at 1.05
+    validation = validate_dataset(out)
+    assert validation["status"] == "failed"
+    assert len(_beyond_errors(validation)) == 1
+
+
+def test_validator_yolo_seg_manifest_beyond_box_blocks_once(images, tmp_path):
+    # YOLO-seg labels carry polygons, not boxes: the manifest box is
+    # the only delivered box and is judged there, once.
+    out, _ = build(images, tmp_path, "yolo-seg", concepts=("hand",))
+    rewrite(out / "manifest.json",
+            lambda d: d["images"][0]["objects"][0].update(
+                box_xyxy=[20.0, 10.0, 105.0, 30.0]))
+    validation = validate_dataset(out)
+    assert validation["status"] == "failed"
+    assert len(_beyond_errors(validation)) == 1
