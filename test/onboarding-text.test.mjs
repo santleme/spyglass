@@ -61,6 +61,12 @@ test("join.md documentation voice never speaks as the invitee", () => {
   // alternate/help links — never as a visually hidden layer in the HTML.
   assert.match(api, /JOIN_MARKDOWN = `# spyglass — private beta invite\\n\\n\$\{JOIN_DOC\}/);
   assert.match(api, /<link rel="alternate" type="text\/markdown" href="\/join\.md"/);
+  // Visible signpost to the Markdown doc, and no incomplete-link message
+  // shipped hidden in the markup: the script creates it only for an
+  // invalid fragment, so raw-HTML text extraction never sees it.
+  assert.match(api, /<p class="doclink"><a href="\/join\.md">Setup documentation \(Markdown\)<\/a><\/p>/);
+  assert.doesNotMatch(api, /<p class="bad" id="bad" hidden>/);
+  assert.match(api, /document\.createElement\("p"\)/);
   assert.doesNotMatch(api, /agent-instructions/);
   assert.doesNotMatch(api, /escape\(JOIN_DOC\)/);
   assert.match(api, /const SITE = "https:\/\/spyglass\.run";/);

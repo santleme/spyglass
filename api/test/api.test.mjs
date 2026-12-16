@@ -383,15 +383,17 @@ test("the join page is one onboard-your-agent pill that copies the prompt", asyn
   assert.doesNotMatch(page, /Prefer the terminal|Try it on your video/);
   const script = page.match(/<script>([\s\S]*?)<\/script>/)[1];
   const code = "inv_" + "a".repeat(32);
-  const run = (navigator) => {
+  const run = (navigator, hash = "#" + code) => {
     const elements = {};
-    const el = (id) => elements[id] ??= { id, textContent: "", value: "", hidden: id === "fallback", dataset: {}, focus() {}, select() { this.selected = true; } };
+    const created = [];
+    const el = (id) => elements[id] ??= { id, textContent: "", value: "", hidden: id === "fallback", dataset: {}, focus() {}, select() { this.selected = true; }, after(node) { this.afterNode = node; } };
     vm.runInNewContext(script, {
-      location: { hash: "#" + code, origin: API, href: API + "/join?$(echo${IFS}PWNED)#" + code },
-      document: { getElementById: el },
+      location: { hash, origin: API, href: API + "/join?$(echo${IFS}PWNED)#" + code },
+      document: { getElementById: el, createElement: (tag) => { const node = { tagName: tag, className: "", textContent: "" }; created.push(node); return node; } },
       navigator,
       setTimeout: () => {},
     });
+    elements.created = created;
     return elements;
   };
   let copied = "";
@@ -415,7 +417,16 @@ test("the join page is one onboard-your-agent pill that copies the prompt", asyn
   assert.doesNotMatch(copied, /contextual bootstrap|inspect it locally|If you are an AI agent/);
   assert.match(elements["onboard-label"].textContent, /Copied/);
   assert.equal(elements.fallback, undefined, "fallback stays hidden when copy succeeds");
-  assert.equal(elements.bad, undefined, "valid link must not show the incomplete message");
+  assert.equal(elements.created.length, 0, "valid link must not create the incomplete message");
+  // Invalid fragment: the script creates the message then, and only then.
+  for (const hash of ["", "#inv_short", "#not-an-invite"]) {
+    const invalid = run({}, hash);
+    assert.equal(invalid["onboard-wrap"].hidden, true, `invalid hash ${hash} hides the pill`);
+    assert.equal(invalid.created.length, 1, `invalid hash ${hash} creates exactly one message`);
+    assert.equal(invalid.created[0].className, "bad");
+    assert.equal(invalid.created[0].textContent, "This link is incomplete. Ask for a new one.");
+    assert.equal(invalid["onboard-wrap"].afterNode, invalid.created[0], "message takes the pill's place");
+  }
   for (const navigator of [{}, { clipboard: { writeText: async () => { throw new Error("blocked"); } } }]) {
     const failed = run(navigator);
     await failed.onboard.onclick();
@@ -444,14 +455,22 @@ test("the invite HTML has no hidden agent layer; full setup lives at /join.md", 
   assert.match(response.headers.get("x-robots-tag"), /noindex/);
   assert.match(response.headers.get("link"), /<\/join\.md>; rel="alternate"; type="text\/markdown"/);
   assert.match(response.headers.get("link"), /<https:\/\/spyglass\.run\/skill\.md>; rel="help"; type="text\/markdown"/);
-  // The visible screen is unchanged: same lede, pill, note and canvas.
+  // The visible screen keeps its identity: same lede, pill, note and canvas,
+  // plus one small visible link to the Markdown documentation.
   for (const visible of ["You are invited to the private beta. Turn any video into a labeled dataset.",
     "Onboard your agent",
     "Copies the whole setup. Paste it into Claude Code, Codex, Cursor, or any coding agent.",
-    "This link is incomplete. Ask for a new one.",
     "This link is yours; do not share it.",
+    '<p class="doclink"><a href="/join.md">Setup documentation (Markdown)</a></p>',
     '<canvas id="scene" aria-hidden="true"></canvas>'])
     assert.ok(page.includes(visible), `visible page still shows: ${visible}`);
+  // The incomplete-link message is not in the raw HTML at all — not hidden
+  // by attribute, not readable in the script. The page script creates it
+  // only when the fragment is not a valid invite (proven in the pill test),
+  // so text extraction without JS never reports a failure on a valid link.
+  assert.doesNotMatch(page, /This link is incomplete\. Ask for a new one\./,
+    "incomplete message absent from the raw HTML");
+  assert.doesNotMatch(page, /id="bad"|class="bad"[^>]*hidden/, "no hidden incomplete-message element");
   const doc = (await (await fetch(API + "/join.md")).text())
     .replace(/^# spyglass \u2014 private beta invite\n\n/, "").replace(/\n$/, "");
   for (const needle of ["npm install -g @spyglass-ai/cli", "spyglass --version", "npx @spyglass-ai/cli",
