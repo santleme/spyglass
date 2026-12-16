@@ -80,7 +80,7 @@ class _Progress:
 
 
 def _execute(job, produce, model_load_seconds=None, model_load_unavailable_reason=None,
-             container_stamps=None):
+             container_stamps=None, warm_container=None):
     """Download inputs, let produce(inputs, output, on_progress) build outputs + report, upload, report back.
 
     Input download and output upload are measured here (runner monotonic
@@ -119,6 +119,8 @@ def _execute(job, produce, model_load_seconds=None, model_load_unavailable_reaso
                 for key, value in container_stamps.items():
                     if isinstance(value, (int, float)) and value > 0:
                         timings[key] = int(value)
+                    elif key == "container_id" and isinstance(value, str) and value:
+                        timings[key] = value
                 process_at = timings.get("container_process_started_at_ms")
                 enter_at = timings.get("container_enter_started_at_ms")
                 if process_at is not None and enter_at is not None:
@@ -127,6 +129,10 @@ def _execute(job, produce, model_load_seconds=None, model_load_unavailable_reaso
                                  (enter_at - process_at) / 1000)
                     else:
                         unavailable(timings, "process_to_enter_seconds", "clock_skew")
+            if warm_container is not None:
+                # Explicit boolean beside the null reasons: True only
+                # when a model call already ran in this container.
+                timings["warm_container"] = bool(warm_container)
             unavailable(timings, "output_upload_seconds", "measured_after_dataset_upload")
             report_file = output / "report.json"
             if report_file.is_file():
@@ -139,6 +145,15 @@ def _execute(job, produce, model_load_seconds=None, model_load_unavailable_reaso
         except Exception as error:
             print(f"job {job['id']} failed: {type(error).__name__}: {error}")
             result = {"error": f"{type(error).__name__}: processing failed"}
+        if isinstance(result.get("report"), dict):
+            # Runner-clock instant the function finished its work,
+            # stamped before the done callback: with dispatched_at_ms
+            # (API clock) it makes inter-call gaps per function a
+            # direct query instead of a proxy reconstruction. Like
+            # output_upload_seconds it only reaches the API copy; the
+            # dataset report.json was already uploaded.
+            result["report"].setdefault("timings", {})[
+                "function_finished_at_ms"] = int(time.time() * 1000)
         last = progress.close()
         if last:
             result["progress"] = last
@@ -155,6 +170,7 @@ def run_job(job, predict, first_use=None):
     from .pipeline import annotate
 
     config = job["config"]
+    attempted_before = first_use.attempted if first_use is not None else False
     claim = first_use.begin() if first_use is not None else None
     try:
         _execute(job, lambda inputs, output, on_progress: annotate(
@@ -164,7 +180,8 @@ def run_job(job, predict, first_use=None):
             on_first_inference=_first_call_marker(first_use, claim)),
             model_load_seconds=claim.load_seconds if claim else None,
             model_load_unavailable_reason=None if claim or first_use is None else "warm_container",
-            container_stamps=first_use.container_stamps if first_use is not None else None)
+            container_stamps=first_use.container_stamps if first_use is not None else None,
+            warm_container=attempted_before if first_use is not None else None)
     finally:
         if claim is not None:
             claim.finish()
@@ -184,6 +201,7 @@ def run_discover_job(job, caption, extract, caption_batch=None, batch_size=8, ca
     from .discover import discover
 
     config = job["config"]
+    attempted_before = first_use.attempted if first_use is not None else False
     claim = first_use.begin() if first_use is not None else None
     try:
         _execute(job, lambda inputs, output, on_progress: discover(
@@ -194,7 +212,8 @@ def run_discover_job(job, caption, extract, caption_batch=None, batch_size=8, ca
             on_first_caption=_first_call_marker(first_use, claim)),
             model_load_seconds=claim.load_seconds if claim else None,
             model_load_unavailable_reason=None if claim or first_use is None else "warm_container",
-            container_stamps=first_use.container_stamps if first_use is not None else None)
+            container_stamps=first_use.container_stamps if first_use is not None else None,
+            warm_container=attempted_before if first_use is not None else None)
     finally:
         if claim is not None:
             claim.finish()

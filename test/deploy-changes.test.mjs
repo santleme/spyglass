@@ -79,3 +79,17 @@ test("the Triton cache kill switch is wired into the deploy workflow", () => {
   assert.ok(!runner.includes("triton_cache"),
     "cache is discover-only until the runner is separately measured");
 });
+
+test("the scaledown window is wired into both Modal deploys", () => {
+  // SPYGLASS_SCALEDOWN_WINDOW is read by the decorators at deploy
+  // time; if deploy.yml does not pin it, production silently follows
+  // the code default and the documented rollback (set "30") does
+  // nothing.
+  const workflow = readFileSync(new URL("../.github/workflows/deploy.yml", import.meta.url), "utf8");
+  assert.equal(workflow.match(/SPYGLASS_SCALEDOWN_WINDOW: "2"/g)?.length, 2);
+  for (const app of ["modal_service.py", "discover_app.py"]) {
+    const source = readFileSync(new URL(`../engine/${app}`, import.meta.url), "utf8");
+    assert.ok(source.includes("scaledown_window=scaledown_window()"), app);
+    assert.ok(!source.includes("scaledown_window=30"), app);
+  }
+});

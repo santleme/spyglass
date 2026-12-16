@@ -19,6 +19,8 @@ PROCESS_STARTED_AT_MS = int(_time.time() * 1000)
 
 import modal
 
+from spyglass_engine.modal_config import scaledown_window
+
 image = (
     modal.Image.debian_slim(python_version="3.12")
     .apt_install("ffmpeg", "libgl1", "libglib2.0-0")  # ffmpeg samples video frames
@@ -42,7 +44,7 @@ app = modal.App("spyglass-discover", image=image)
 
 @app.cls(gpu="T4", cpu=4, volumes={"/weights": weights},
          secrets=[modal.Secret.from_name("huggingface-secret")],
-         min_containers=0, max_containers=10, scaledown_window=30,
+         min_containers=0, max_containers=10, scaledown_window=scaledown_window(),
          timeout=20 * 60, retries=0)  # 20 sampled frames x ~30 s caption + model load
 class Discover:
     @modal.enter()

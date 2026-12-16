@@ -13,13 +13,15 @@ PROCESS_STARTED_AT_MS = int(_time.time() * 1000)
 import modal
 
 from modal_app import GPU, image, weights
+from spyglass_engine.modal_config import scaledown_window
 
 app = modal.App("spyglass-runner", image=image)
 
 
 @app.cls(gpu=GPU, cpu=8,  # frame extraction decodes on CPU while the GPU waits
          volumes={"/weights": weights}, secrets=[modal.Secret.from_name("huggingface-secret")],
-         min_containers=0, max_containers=10, scaledown_window=30, timeout=60 * 60, retries=0)
+         min_containers=0, max_containers=10, scaledown_window=scaledown_window(),
+         timeout=60 * 60, retries=0)
 class Runner:
     @modal.enter()
     def load(self):

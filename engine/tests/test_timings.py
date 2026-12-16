@@ -313,3 +313,48 @@ def test_container_first_use_carries_stamps_for_warm_jobs_too():
     claim.finish()
     assert first_use.begin() is None  # warm now, stamps still describe it
     assert first_use.container_stamps["container_enter_finished_at_ms"] == 300
+
+
+def test_container_id_is_anonymous_stable_and_unique_per_container():
+    one = ContainerFirstUse(load_seconds=1.0)
+    two = ContainerFirstUse(load_seconds=1.0)
+    assert one.container_id and one.container_id != two.container_id
+    assert one.container_stamps["container_id"] == one.container_id
+
+
+def test_runner_emits_warm_container_id_and_finished_stamp(tmp_path, monkeypatch):
+    sent = {}
+
+    class Reply(io.BytesIO):
+        def close(self):
+            pass
+
+    first_use = ContainerFirstUse(load_seconds=12.5, process_started_at_ms=100,
+                                 enter_started_at_ms=200, enter_finished_at_ms=300)
+    config = {"objects": ["hand"], "format": "coco", "frames": 10,
+              "interval": None, "dedup": None}
+
+    def job(job_id):
+        return {"id": job_id, "api": "http://api", "secret": "s",
+                "files": ["a.jpg"], "config": config}
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (100, 80), "white").save(buffer, format="PNG")
+    payload = {"bytes": buffer.getvalue()}
+
+    def fake_call(job, method, path, data=None, headers=None, timeout=300):
+        if method == "GET":
+            return Reply(payload["bytes"])
+        sent.setdefault(job["id"], {})[path] = data
+        return Reply(b"{}")
+
+    monkeypatch.setattr(runner, "_call", fake_call)
+    runner.run_job(job("job_1"), _fake, first_use=first_use)
+    runner.run_job(job("job_2"), _fake, first_use=first_use)
+    cold = json.loads(sent["job_1"]["done"])["report"]["timings"]
+    warm = json.loads(sent["job_2"]["done"])["report"]["timings"]
+    assert cold["warm_container"] is False
+    assert warm["warm_container"] is True
+    assert cold["container_id"] == warm["container_id"] == first_use.container_id
+    assert isinstance(cold["function_finished_at_ms"], int)
+    assert warm["function_finished_at_ms"] >= cold["function_finished_at_ms"]
