@@ -36,7 +36,9 @@ Beta accounts: `POST /v1/admin/invites {email, balance_usd, ref}` returns an inv
 `Authorization: Bearer $ADMIN_SECRET`. An email is an account: without `existing_account: true` an invite only creates a fresh,
 isolated account (`account_created: true` in the response), and a new `ref` for an email that already has an account returns
 `409 account_exists` — it never silently lands on that account's balance and job history or replaces its link. Pass
-`existing_account: true` only for an intentional top-up or link replacement on that account. Retrying the same active `ref`, email and amount returns the same invite link and does not grant balance
+`existing_account: true` only for an intentional top-up or link replacement on that account. The `ref` identifies one
+issuance: every new issuance needs a new `ref` (`api/admin.mjs` generates one per run and prints it; `--ref <ref>`
+retries that issuance), and retrying the same active `ref`, email and amount returns the same invite link and does not grant balance
 twice. Once a newer invite replaces it, retrying the old `ref` returns `409` and never revives the revoked link;
 reusing a `ref` with different details also returns `409`. Links are signed with `INVITE_SECRET`, or with
 `ADMIN_SECRET` when it is not set. If the key changed, or the ref is from before links were reproducible, a retry
