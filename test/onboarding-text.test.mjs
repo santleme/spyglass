@@ -66,6 +66,10 @@ test("join.md documentation voice never speaks as the invitee", () => {
   // invalid fragment, so raw-HTML text extraction never sees it.
   assert.match(api, /<p class="doclink"><a href="\/join\.md">Setup documentation \(Markdown\)<\/a><\/p>/);
   assert.doesNotMatch(api, /<p class="bad" id="bad" hidden>/);
+  // Blocked-copy fallback likewise: no hidden block, message not readable
+  // in the served HTML; the script creates it inside the catch.
+  assert.doesNotMatch(api, /<div id="fallback" hidden>/);
+  assert.doesNotMatch(api, /Copy was blocked by your browser/);
   assert.match(api, /document\.createElement\("p"\)/);
   assert.doesNotMatch(api, /agent-instructions/);
   assert.doesNotMatch(api, /escape\(JOIN_DOC\)/);

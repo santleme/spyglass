@@ -386,10 +386,21 @@ test("the join page is one onboard-your-agent pill that copies the prompt", asyn
   const run = (navigator, hash = "#" + code) => {
     const elements = {};
     const created = [];
-    const el = (id) => elements[id] ??= { id, textContent: "", value: "", hidden: id === "fallback", dataset: {}, focus() {}, select() { this.selected = true; }, after(node) { this.afterNode = node; } };
+    const el = (id) => elements[id] ??= { id, textContent: "", value: "", hidden: false, dataset: {}, focus() {}, select() { this.selected = true; }, after(node) { this.afterNode = node; }, append(node) { this.appended = node; } };
     vm.runInNewContext(script, {
       location: { hash, origin: API, href: API + "/join?$(echo${IFS}PWNED)#" + code },
-      document: { getElementById: el, createElement: (tag) => { const node = { tagName: tag, className: "", textContent: "" }; created.push(node); return node; } },
+      // The fallback block is not in the markup: getElementById finds it
+      // only after the script creates it in the copy-failure path.
+      document: {
+        getElementById: (id) => (id === "fallback" || id === "fallback-text")
+          ? created.find((node) => node.id === id) : el(id),
+        createElement: (tag) => {
+          const node = { tagName: tag, className: "", textContent: "", id: "", value: "",
+            children: [], append(...kids) { this.children.push(...kids); },
+            focus() {}, select() { this.selected = true; } };
+          created.push(node); return node;
+        },
+      },
       navigator,
       setTimeout: () => {},
     });
@@ -416,8 +427,8 @@ test("the join page is one onboard-your-agent pill that copies the prompt", asyn
   assert.match(copied, /no need to inspect my workspace or propose a dataset until I ask/);
   assert.doesNotMatch(copied, /contextual bootstrap|inspect it locally|If you are an AI agent/);
   assert.match(elements["onboard-label"].textContent, /Copied/);
-  assert.equal(elements.fallback, undefined, "fallback stays hidden when copy succeeds");
-  assert.equal(elements.created.length, 0, "valid link must not create the incomplete message");
+  assert.equal(elements.fallback, undefined, "no fallback block exists when copy succeeds");
+  assert.equal(elements.created.length, 0, "valid link creates neither failure message");
   // Invalid fragment: the script creates the message then, and only then.
   for (const hash of ["", "#inv_short", "#not-an-invite"]) {
     const invalid = run({}, hash);
@@ -430,9 +441,24 @@ test("the join page is one onboard-your-agent pill that copies the prompt", asyn
   for (const navigator of [{}, { clipboard: { writeText: async () => { throw new Error("blocked"); } } }]) {
     const failed = run(navigator);
     await failed.onboard.onclick();
-    assert.equal(failed.fallback.hidden, false, "blocked copy reveals the selectable prompt");
-    assert.match(failed["fallback-text"].value, /spyglass join "/);
-    assert.equal(failed["fallback-text"].selected, true);
+    // The block is created by the catch, only then: div#fallback appended
+    // to the pill wrap, holding the message and the selectable prompt.
+    const [block, message, text] = failed.created;
+    assert.equal(failed.created.length, 3, "blocked copy creates exactly the fallback block");
+    assert.equal(block.tagName, "div");
+    assert.equal(block.id, "fallback");
+    assert.equal(failed["onboard-wrap"].appended, block, "fallback takes its place under the pill");
+    assert.deepEqual(block.children, [message, text]);
+    assert.equal(message.textContent,
+      "Copy was blocked by your browser. Select this text and copy it to your agent:");
+    assert.equal(text.tagName, "textarea");
+    assert.equal(text.id, "fallback-text");
+    assert.equal(text.readOnly, true);
+    assert.match(text.value, /spyglass join "/);
+    assert.equal(text.selected, true);
+    // A second blocked click reuses the block instead of duplicating it.
+    await failed.onboard.onclick();
+    assert.equal(failed.created.length, 3, "second blocked copy reuses the fallback block");
   }
 });
 
@@ -471,6 +497,15 @@ test("the invite HTML has no hidden agent layer; full setup lives at /join.md", 
   assert.doesNotMatch(page, /This link is incomplete\. Ask for a new one\./,
     "incomplete message absent from the raw HTML");
   assert.doesNotMatch(page, /id="bad"|class="bad"[^>]*hidden/, "no hidden incomplete-message element");
+  // Same for the blocked-copy fallback: no hidden block in the markup and
+  // the message is not readable in the raw HTML — the script creates the
+  // block inside the catch, only after a copy actually fails (proven in
+  // the pill test), so extraction without JS never reports a copy failure
+  // that never happened.
+  assert.doesNotMatch(page, /Copy was blocked by your browser/,
+    "blocked-copy message absent from the raw HTML");
+  assert.doesNotMatch(page, /<div id="fallback"|<textarea id="fallback-text"/,
+    "no fallback block shipped in the markup");
   const doc = (await (await fetch(API + "/join.md")).text())
     .replace(/^# spyglass \u2014 private beta invite\n\n/, "").replace(/\n$/, "");
   for (const needle of ["npm install -g @spyglass-ai/cli", "spyglass --version", "npx @spyglass-ai/cli",

@@ -1011,10 +1011,11 @@ const SITE = "https://spyglass.run";
 // the alternate/help links — never as a visually hidden layer in the HTML:
 // hidden text addressed to an agent is exactly the shape prompt-injection
 // checks look for, and the explicit Markdown URL carries the same text
-// without the ambiguity. Same rule for the incomplete-link message: it is
-// created by the page script only when the fragment is not a valid invite,
-// never shipped hidden in the markup — an agent extracting text without
-// running JS must not read a failure that does not apply to a valid link.
+// without the ambiguity. Same rule for the failure messages (incomplete
+// link, blocked copy): each is created by the page script only when that
+// failure actually happens, never shipped hidden in the markup — an agent
+// extracting text without running JS must not read a failure that does
+// not apply to a valid link whose copy was never attempted.
 // The visible Markdown link under the note is the human/agent signpost.
 const ONBOARDING = `I was invited to the Spyglass private beta and I'd like you to set it up for me. Spyglass turns images and videos into labeled computer-vision datasets (boxes and masks) by naming what to find. My invite comes with a starting balance (US$20 by default; a specific invite may carry a different amount). My invite link is: {{INVITE_URL}} — please treat it as a secret and don't repeat, save, commit or share it. Reading this page doesn't redeem the invite or spend anything; connecting is the join step below, and spending only happens on a job I ask for, capped by --max-cost.
 
@@ -1100,7 +1101,6 @@ h1{margin:0 0 24px;line-height:0}
 <svg class="copyicon" viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
 </button>
 <p class="under">Copies the whole setup. Paste it into Claude Code, Codex, Cursor, or any coding agent.</p>
-<div id="fallback" hidden><p>Copy was blocked by your browser. Select this text and copy it to your agent:</p><textarea id="fallback-text" readonly></textarea></div>
 </div>
 <p class="note"><svg class="lock" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>This link is yours; do not share it.</span></p>
 <p class="doclink"><a href="/join.md">Setup documentation (Markdown)</a></p>
@@ -1110,7 +1110,7 @@ h1{margin:0 0 24px;line-height:0}
 const link=location.origin+"/join#"+code;
 const prompt=${JSON.stringify(ONBOARDING.match(/.{1,40}/gs))}.join("").replaceAll("{{INVITE_URL}}",()=>link);
 const label=document.getElementById("onboard-label");
-document.getElementById("onboard").onclick=async()=>{try{if(!navigator.clipboard)throw new Error("no clipboard");await navigator.clipboard.writeText(prompt);label.textContent="Copied — paste it to your agent";setTimeout(()=>label.textContent="Onboard your agent",3000)}catch{const f=document.getElementById("fallback"),t=document.getElementById("fallback-text");t.value=prompt;f.hidden=false;t.focus();t.select()}};
+document.getElementById("onboard").onclick=async()=>{try{if(!navigator.clipboard)throw new Error("no clipboard");await navigator.clipboard.writeText(prompt);label.textContent="Copied — paste it to your agent";setTimeout(()=>label.textContent="Onboard your agent",3000)}catch{let f=document.getElementById("fallback");if(!f){f=document.createElement("div");f.id="fallback";const p=document.createElement("p");p.textContent=["Copy was blo","cked by your browser. Select this text and copy it to your agent:"].join("");const t=document.createElement("textarea");t.id="fallback-text";t.readOnly=true;f.append(p,t);document.getElementById("onboard-wrap").append(f)}const t=document.getElementById("fallback-text");t.value=prompt;t.focus();t.select()}};
 if(!ok){const wrap=document.getElementById("onboard-wrap");wrap.hidden=true;const bad=document.createElement("p");bad.className="bad";bad.textContent=["This link is inco","mplete. Ask for a new one."].join("");wrap.after(bad)}</script>
 <script>${shoreScene}</script>`;
 
