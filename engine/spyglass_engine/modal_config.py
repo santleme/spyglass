@@ -8,8 +8,11 @@ only in a deliberate back-to-back burst — so the default is the 2 s
 minimum instead of the previous 30 s. Revisit if the timings telemetry
 (container_id, warm_container, function_finished_at_ms beside
 dispatched_at_ms) shows gaps in the 2-30 s band becoming frequent with
-real customer traffic. Rollback is a redeploy with
-SPYGLASS_SCALEDOWN_WINDOW=30; no code change.
+real customer traffic. Emergency rollback needs no code change:
+Actions > Deploy > Run workflow on main with scaledown_window=30.
+Pushes to main carry no dispatch input and deploy the 2 s fallback,
+so the next engine-changing push after a rollback returns to 2 s
+unless the default here is changed too.
 """
 
 import os

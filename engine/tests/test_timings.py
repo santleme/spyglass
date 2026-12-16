@@ -358,3 +358,57 @@ def test_runner_emits_warm_container_id_and_finished_stamp(tmp_path, monkeypatch
     assert cold["container_id"] == warm["container_id"] == first_use.container_id
     assert isinstance(cold["function_finished_at_ms"], int)
     assert warm["function_finished_at_ms"] >= cold["function_finished_at_ms"]
+
+
+def test_failed_job_still_reports_container_telemetry_after_finalize(monkeypatch):
+    import time as time_module
+
+    sent = {}
+    order = []
+
+    class Reply(io.BytesIO):
+        def close(self):
+            pass
+
+    first_use = ContainerFirstUse(load_seconds=12.5, process_started_at_ms=100,
+                                 enter_started_at_ms=200, enter_finished_at_ms=300)
+    config = {"objects": ["hand"], "format": "coco", "frames": 10,
+              "interval": None, "dedup": None}
+    job = {"id": "job_fail", "api": "http://api", "secret": "s",
+           "files": ["a.jpg"], "config": config}
+    buffer = io.BytesIO()
+    Image.new("RGB", (100, 80), "white").save(buffer, format="PNG")
+
+    def fake_call(job, method, path, data=None, headers=None, timeout=300):
+        if method == "GET":
+            return Reply(buffer.getvalue())
+        order.append(path)
+        sent[path] = data
+        return Reply(b"{}")
+
+    def exploding_predict(image, concepts):
+        raise RuntimeError("boom")
+
+    finalize_done_at = {}
+
+    def finalize():
+        order.append("finalize")
+        finalize_done_at["ms"] = int(time_module.time() * 1000)
+        raise RuntimeError("commit exploded")  # must never fail the job
+
+    monkeypatch.setattr(runner, "_call", fake_call)
+    runner._execute(
+        job,
+        lambda inputs, output, on_progress: (_ for _ in ()).throw(RuntimeError("boom")),
+        container_stamps=first_use.container_stamps, warm_container=False,
+        finalize=finalize)
+    result = json.loads(sent["done"])
+    assert "error" in result and "report" not in result
+    telemetry = result["timings"]
+    assert telemetry["container_id"] == first_use.container_id
+    assert telemetry["warm_container"] is False
+    assert telemetry["container_process_started_at_ms"] == 100
+    # The stamp marks the real end of the input: after finalize ran,
+    # and finalize ran before the done callback.
+    assert telemetry["function_finished_at_ms"] >= finalize_done_at["ms"]
+    assert order.index("finalize") < order.index("done")

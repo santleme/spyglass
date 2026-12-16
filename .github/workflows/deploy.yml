@@ -7,6 +7,12 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      scaledown_window:
+        description: "Modal idle scaledown window in seconds (engine deploy; 30 = rollback)"
+        required: false
+        default: "2"
+        type: string
 permissions:
   contents: read
   actions: read
@@ -164,9 +170,12 @@ jobs:
       - run: modal deploy modal_service.py
         env:
           # Idle GPU tail: 2 s default from the 2026-12-16 offline gap
-          # simulation (warm reuse ~never at beta volume). Pinned here
-          # so the deployed window is explicit; rollback = "30".
-          SPYGLASS_SCALEDOWN_WINDOW: "2"
+          # simulation (warm reuse ~never at beta volume). Pushes to
+          # main have no dispatch input, so they deploy the 2 s
+          # fallback; emergency rollback is Actions > Deploy > Run
+          # workflow on main with scaledown_window=30 (no code change,
+          # but the next engine-changing push returns to 2).
+          SPYGLASS_SCALEDOWN_WINDOW: ${{ inputs.scaledown_window || '2' }}
           MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
           MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
       - run: modal deploy discover_app.py
@@ -182,8 +191,8 @@ jobs:
           # cache, 2026-12-15). Rollback = set to "0" and redeploy;
           # discover falls back to the per-container cache.
           SPYGLASS_TRITON_CACHE: "1"
-          # Same idle-tail window as the runner; rollback = "30".
-          SPYGLASS_SCALEDOWN_WINDOW: "2"
+          # Same idle-tail window as the runner (dispatch input above).
+          SPYGLASS_SCALEDOWN_WINDOW: ${{ inputs.scaledown_window || '2' }}
       - name: Record deployment result
         if: always() && steps.record.outputs.id
         env:

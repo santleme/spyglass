@@ -81,12 +81,21 @@ test("the Triton cache kill switch is wired into the deploy workflow", () => {
 });
 
 test("the scaledown window is wired into both Modal deploys", () => {
-  // SPYGLASS_SCALEDOWN_WINDOW is read by the decorators at deploy
-  // time; if deploy.yml does not pin it, production silently follows
-  // the code default and the documented rollback (set "30") does
-  // nothing.
+  // The env flag is read by the decorators at deploy time. The name
+  // in modal_config.py and the name deploy.yml sets must be the same
+  // string: renaming either side alone would silently decouple the
+  // dispatch input (and the rollback) from production.
   const workflow = readFileSync(new URL("../.github/workflows/deploy.yml", import.meta.url), "utf8");
-  assert.equal(workflow.match(/SPYGLASS_SCALEDOWN_WINDOW: "2"/g)?.length, 2);
+  const modalConfig = readFileSync(new URL("../engine/spyglass_engine/modal_config.py", import.meta.url), "utf8");
+  const envFlag = modalConfig.match(/ENV_FLAG = "([A-Z_]+)"/)?.[1];
+  assert.ok(envFlag, "modal_config.py must declare ENV_FLAG");
+  // Emergency rollback is a manual dispatch; pushes carry no input
+  // and must fall back to the 2 s default in both deploy steps.
+  assert.match(workflow, /workflow_dispatch:\s+inputs:\s+scaledown_window:/);
+  assert.match(workflow, /scaledown_window:[\s\S]*?default: "2"/);
+  const wired = new RegExp(`${envFlag}: \\$\\{\\{ inputs\\.scaledown_window \\|\\| '2' \\}\\}`, "g");
+  assert.equal(workflow.match(wired)?.length, 2,
+    "both Modal deploys must set the env flag from the dispatch input with a 2 s fallback");
   for (const app of ["modal_service.py", "discover_app.py"]) {
     const source = readFileSync(new URL(`../engine/${app}`, import.meta.url), "utf8");
     assert.ok(source.includes("scaledown_window=scaledown_window()"), app);
