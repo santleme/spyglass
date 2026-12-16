@@ -928,12 +928,19 @@ async function purge(env: Env, prefix: string) {
 }
 const safePath = (path: string) => /^[\w.\- ]+(\/[\w.\- ]+)?$/.test(path) && !path.split("/").some((p) => p.startsWith("."));
 
-/** Approve a beta request. The same ref deterministically returns the same private link and grant. */
-async function createInvite(env: Env, origin: string, input: { email: string; balance_usd?: number; ref: string }) {
+/** Approve a beta request. The same ref deterministically returns the same private link and grant.
+ *  An email is an account: a new ref for an email that already has one would
+ *  land on that account — its balance, job history and a replaced invite
+ *  link — so it is refused unless the caller explicitly passes
+ *  existing_account: true (an intentional top-up or link replacement).
+ *  Without that flag an invite only ever creates a fresh, isolated account.
+ *  A same-ref retry is not a new invite and needs no flag. */
+async function createInvite(env: Env, origin: string, input: { email: string; balance_usd?: number; ref: string; existing_account?: boolean }) {
   const grantMicro = Math.round((input.balance_usd ?? usd(PRICING.beta_grant_micro)) * 1_000_000);
   const email = String(input.email ?? "").trim().toLowerCase();
   if (!/^[^\s@<>"']+@[^\s@<>"']+\.[^\s@<>"']+$/.test(email) || !Number.isInteger(grantMicro) || grantMicro < 0 || grantMicro > 1_000_000_000 ||
-      typeof input.ref !== "string" || !input.ref.trim() || input.ref.length > 200 || /[\x00-\x1f\x7f]/.test(input.ref))
+      typeof input.ref !== "string" || !input.ref.trim() || input.ref.length > 200 || /[\x00-\x1f\x7f]/.test(input.ref) ||
+      (input.existing_account !== undefined && typeof input.existing_account !== "boolean"))
     throw new Fail(400, "bad_invite", "Need a valid email, a balance_usd amount and a 1-200 character unique ref.");
 
   // A keyed derivation lets retries reproduce the original private link without storing its bearer secret.
@@ -949,7 +956,7 @@ async function createInvite(env: Env, origin: string, input: { email: string; ba
     throw new Fail(409, "invite_ref_conflict", "This ref was already used for a different email or amount.");
   // A retry succeeds only if the code it rebuilds is the one that still works. It never turns an old link back on.
   if (prior && prior.invite_hash !== inviteHash) {
-    const replace = "To send a new link without granting again, use a new ref with balance_usd 0.";
+    const replace = "To send a new link without granting again, use a new ref with balance_usd 0 and existing_account: true.";
     if (prior.invite_ref === input.ref)
       throw new Fail(409, "invite_unreproducible", `This link cannot be rebuilt because the signing secret changed. The link already sent still works. ${replace}`);
     if (prior.invite_ref === null)
@@ -957,9 +964,18 @@ async function createInvite(env: Env, origin: string, input: { email: string; ba
     throw new Fail(409, "invite_revoked", "This invite was replaced and cannot be reissued. Create a new invite with a new ref.");
   }
 
+  const accountExists = () => new Fail(409, "account_exists",
+    "This email already has an account, with its own balance and job history. A new invite for it would land on that account and replace its invite link, not create a fresh one. Use a different email for a new isolated account, or resend with existing_account: true to top up or replace the link on purpose.");
+  const existing = await env.DB.prepare("SELECT id FROM users WHERE email = ?").bind(email).first<{ id: string }>();
+  if (!prior && existing && !input.existing_account) throw accountExists();
+  const freshId = id("usr");
   await env.DB.prepare("INSERT INTO users (id, email, created_at) VALUES (?, ?, ?) ON CONFLICT(email) DO NOTHING")
-    .bind(id("usr"), email, now()).run();
+    .bind(freshId, email, now()).run();
   const owner = (await env.DB.prepare("SELECT id FROM users WHERE email = ?").bind(email).first<{ id: string }>())!;
+  // A concurrent invite for the same new email may have created the account
+  // first; without the explicit flag this call must not silently join it.
+  if (!prior && !existing && owner.id !== freshId && !input.existing_account) throw accountExists();
+  const accountCreated = owner.id === freshId;
   // One transaction: the link becomes active only together with its grant, and only the first time the ref is used.
   await env.DB.batch([
     env.DB.prepare("UPDATE users SET invite_hash = ?, invite_ref = ? WHERE id = ? AND NOT EXISTS (SELECT 1 FROM ledger WHERE ref = ? AND kind = 'adjustment')")
@@ -984,7 +1000,7 @@ async function createInvite(env: Env, origin: string, input: { email: string; ba
     }).catch(() => null);
     emailed = Boolean(sent?.ok);
   }
-  return { email, balance_micro: balanceMicro, balance_usd: usd(balanceMicro), link, emailed, ...(emailed ? {} : { message }) };
+  return { email, account_created: accountCreated, balance_micro: balanceMicro, balance_usd: usd(balanceMicro), link, emailed, ...(emailed ? {} : { message }) };
 }
 
 const escape = (value: string) => value.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -994,7 +1010,7 @@ async function adminPage(env: Env, notice = "") {
   const form = (who: string, label: string) => `<form method="post" action="/admin/approve">${who}
 <input name="balance_usd" type="number" min="0" max="1000" step="0.01" value="20" aria-label="Free balance in US dollars" required><button>${label}</button></form>`;
   return html(`${notice}<h2>Invite someone</h2>${form('<input type="email" name="email" placeholder="Their email" required>', "Create link")}<h2>People with access</h2>` +
-    people.results.map((u) => `<article><p>${escape(u.email)}: <b>${escape(dollars(u.balance_micro))}</b> balance</p>${form(`<input type="hidden" name="email" value="${escape(u.email)}">`, "Add balance and new link")}</article>`).join(""));
+    people.results.map((u) => `<article><p>${escape(u.email)}: <b>${escape(dollars(u.balance_micro))}</b> balance</p>${form(`<input type="hidden" name="email" value="${escape(u.email)}"><input type="hidden" name="existing_account" value="1">`, "Add balance and new link")}</article>`).join(""));
 }
 
 const PACKAGE = "@spyglass-ai/cli";
@@ -1179,9 +1195,18 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
     if (path === "/admin/approve") {
       const email = String(form.get("email")).trim().toLowerCase();
       // The minute is part of the ledger ref, so a double click cannot grant twice.
-      const made = await createInvite(env, url.origin, { email, balance_usd: Number(form.get("balance_usd")), ref: `beta-${email}-${Math.floor(now() / 60)}` });
+      // Only the per-person form below the list sets existing_account: the
+      // invite form must never silently land on an account that exists.
+      let made;
+      try {
+        made = await createInvite(env, url.origin, { email, balance_usd: Number(form.get("balance_usd")), ref: `beta-${email}-${Math.floor(now() / 60)}`, existing_account: form.get("existing_account") === "1" });
+      } catch (error) {
+        if (error instanceof Fail && error.code === "account_exists")
+          return adminPage(env, `<p><b>${escape(email)}</b> already has an account, so no new invite was created and nothing was granted. Use a different email for a fresh account, or “Add balance and new link” under their name below to top up that account on purpose.</p>`);
+        throw error;
+      }
       const mail = `mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent("Your spyglass beta access")}&body=${encodeURIComponent(`You are in. Open your private link:\n${made.link}`)}`;
-      return adminPage(env, `<p>Ready: <b>${escape(email)}</b>: ${escape(dollars(made.balance_micro))} balance. ${made.emailed ? "The link was emailed." : `Send them this link (<a href="${escape(mail)}">open in your email app</a>):`}</p><pre>${escape(made.link)}</pre>`);
+      return adminPage(env, `<p>Ready: <b>${escape(email)}</b>: ${escape(dollars(made.balance_micro))} balance (${made.account_created ? "new account" : "existing account"}). ${made.emailed ? "The link was emailed." : `Send them this link (<a href="${escape(mail)}">open in your email app</a>):`}</p><pre>${escape(made.link)}</pre>`);
     }
     throw new Fail(404, "not_found", "Unknown page.");
   }
@@ -1203,7 +1228,7 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
   // Beta administration: create users and grant free balance. There is no payment yet.
   if (path.startsWith("/v1/admin/") && method === "POST") {
     if (!env.ADMIN_SECRET || bearer(request) !== env.ADMIN_SECRET) throw new Fail(401, "not_authenticated", "Admin only.");
-    const input = await body<{ email: string; balance_usd?: number; credits?: number; ref: string }>(request);
+    const input = await body<{ email: string; balance_usd?: number; credits?: number; ref: string; existing_account?: boolean }>(request);
     if (input.credits !== undefined)
       throw new Fail(410, "upgrade_required", "Credits are gone. Send balance_usd in dollars (0 for a link without a grant).");
     if (path === "/v1/admin/invites") return Response.json(await createInvite(env, url.origin, input));

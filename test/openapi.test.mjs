@@ -202,6 +202,7 @@ const NON_CLIENT_PAIRS = new Set([
   "400 bad_progress", // runner-internal progress callback
   "400 expired", // device-login polling (client expiry is 410 expired)
   "401 bad_invite", // invite bootstrap
+  "409 account_exists", // admin invite creation
   "409 invite_legacy", // admin invite reissue
   "409 invite_ref_conflict", // admin invite creation
   "409 invite_revoked", // admin invite reissue

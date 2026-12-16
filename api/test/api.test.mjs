@@ -338,13 +338,14 @@ test("approving a request grants once and returns a usable message", async () =>
 
 test("reissuing a replaced invite cannot revive the revoked link", async () => {
   const email = `rotate-${run}@example.com`;
-  const issue = (ref, balance_usd) => call("/v1/admin/invites", {
-    method: "POST", token: vars.ADMIN_SECRET, json: { email, balance_usd, ref },
+  const issue = (ref, balance_usd, extra = {}) => call("/v1/admin/invites", {
+    method: "POST", token: vars.ADMIN_SECRET, json: { email, balance_usd, ref, ...extra },
   });
   const original = await issue(`rotate-old-${run}`, 7);
   assert.equal(original.status, 200);
+  assert.equal(original.data.account_created, true);
   const oldCode = original.data.link.split("#")[1];
-  const replacement = await issue(`rotate-new-${run}`, 9);
+  const replacement = await issue(`rotate-new-${run}`, 9, { existing_account: true });
   assert.equal(replacement.status, 200);
   const newCode = replacement.data.link.split("#")[1];
   assert.notEqual(newCode, oldCode);
@@ -354,6 +355,73 @@ test("reissuing a replaced invite cannot revive the revoked link", async () => {
   assert.equal(oldRetry.data.error.code, "invite_revoked");
   assert.equal((await call("/v1/auth/invite", { method: "POST", json: { invite: oldCode } })).status, 401);
   assert.equal((await call("/v1/auth/invite", { method: "POST", json: { invite: newCode } })).status, 200);
+});
+
+// Regression (blind test v2, 2026-12-16): a "fresh" invite issued for an
+// email that already had an account silently landed on that account — its
+// balance and job history — instead of a clean new one. A new invite must
+// create an isolated account, and reusing an existing email must be an
+// explicit, refused-by-default choice.
+test("invites create isolated accounts and never silently reuse an existing email", async () => {
+  const inviteFor = (name, balance_usd) => call("/v1/admin/invites", {
+    method: "POST", token: vars.ADMIN_SECRET,
+    json: { email: `${name}-${run}@example.com`, balance_usd, ref: `iso-${name}-${run}` },
+  });
+  const join = async (link) => {
+    const login = await call("/v1/auth/invite", {
+      method: "POST", json: { invite: link.split("#")[1] }, headers: { "cf-connecting-ip": `iso${Math.random()}` },
+    });
+    assert.equal(login.status, 200);
+    return login.data;
+  };
+
+  const firstInvite = await inviteFor("iso-a", 20);
+  const secondInvite = await inviteFor("iso-b", 20);
+  assert.equal(firstInvite.data.account_created, true);
+  assert.equal(secondInvite.data.account_created, true);
+  const a = await join(firstInvite.data.link);
+  const b = await join(secondInvite.data.link);
+  assert.notEqual(a.email, b.email);
+  assert.equal((await call("/v1/me", { token: a.token })).data.email, a.email);
+  assert.equal((await call("/v1/me", { token: b.token })).data.email, b.email);
+
+  // A job on A is invisible to B: not in B's list, not readable by id, and
+  // B's balance history holds only B's own grant.
+  const { data: jobA } = await create(a.token, "iso-job-a");
+  await cancel(a.token, jobA.id);
+  assert.deepEqual((await call("/v1/jobs", { token: b.token })).data.jobs, []);
+  assert.equal((await call(`/v1/jobs/${jobA.id}`, { token: b.token })).status, 404);
+  const balanceB = (await call("/v1/balance", { token: b.token })).data;
+  assert.equal(balanceB.balance_micro, 20_000_000, "B keeps its own untouched grant");
+  assert.deepEqual(balanceB.history.map((row) => row.ref), [`iso-iso-b-${run}`]);
+
+  // A new ref for A's email without the explicit flag is refused and
+  // changes nothing: no grant, and A's current link keeps working.
+  const reuse = await call("/v1/admin/invites", {
+    method: "POST", token: vars.ADMIN_SECRET,
+    json: { email: a.email, balance_usd: 20, ref: `iso-reuse-${run}` },
+  });
+  assert.equal(reuse.status, 409);
+  assert.equal(reuse.data.error.code, "account_exists");
+  assert.equal(await balanceMicro(a.token), 20_000_000, "a refused reuse grants nothing");
+  assert.equal((await join(firstInvite.data.link)).email, a.email, "a refused reuse does not replace the link");
+
+  // The same-ref retry is still idempotent and needs no flag.
+  const retry = await inviteFor("iso-a", 20);
+  assert.equal(retry.status, 200);
+  assert.equal(retry.data.account_created, false);
+  assert.equal(retry.data.link, firstInvite.data.link);
+  assert.equal(retry.data.balance_micro, 20_000_000);
+
+  // With the flag, a top-up on the existing account works on purpose and
+  // reports that no new account was created.
+  const topUp = await call("/v1/admin/invites", {
+    method: "POST", token: vars.ADMIN_SECRET,
+    json: { email: a.email, balance_usd: 5, ref: `iso-topup-${run}`, existing_account: true },
+  });
+  assert.equal(topUp.status, 200);
+  assert.equal(topUp.data.account_created, false);
+  assert.equal(topUp.data.balance_micro, 25_000_000);
 });
 
 test("the admin page needs the password and a double click grants once", async () => {
@@ -584,7 +652,7 @@ const sqlQuery = (command) => {
   assert.equal(run.status, 0, run.stderr);
   return JSON.parse(run.stdout)[0].results;
 };
-const issue = (email, ref, balance_usd) => call("/v1/admin/invites", { method: "POST", token: vars.ADMIN_SECRET, json: { email, balance_usd, ref } });
+const issue = (email, ref, balance_usd, extra = {}) => call("/v1/admin/invites", { method: "POST", token: vars.ADMIN_SECRET, json: { email, balance_usd, ref, ...extra } });
 const opens = async (link) => (await call("/v1/auth/invite", { method: "POST", json: { invite: link.split("#")[1] }, headers: { "cf-connecting-ip": `open${Math.random()}` } })).status;
 
 test("retention removes terminal job metadata even after a prolonged cron outage", async () => {
@@ -665,12 +733,12 @@ test("a failed activation keeps neither the grant nor the link, and the same ref
   const first = (await issue(email, `atomic-a-${run}`, 5)).data;
   sql(`CREATE TRIGGER fail_invite BEFORE UPDATE ON users WHEN NEW.invite_ref = '${ref}' BEGIN SELECT RAISE(ABORT, 'boom'); END`);
   try {
-    assert.equal((await issue(email, ref, 10)).status, 500);
+    assert.equal((await issue(email, ref, 10, { existing_account: true })).status, 500);
   } finally {
     sql("DROP TRIGGER fail_invite");
   }
   assert.equal(await opens(first.link), 200);
-  const retry = await issue(email, ref, 10);
+  const retry = await issue(email, ref, 10, { existing_account: true });
   assert.equal(retry.status, 200);
   assert.equal(retry.data.balance_usd, 15);
   assert.equal(await opens(retry.data.link), 200);
@@ -684,7 +752,7 @@ test("a link that cannot be rebuilt is reported, not replaced or called revoked"
     const retry = await issue(email, ref, 4);
     assert.equal(retry.status, 409);
     assert.equal(retry.data.error.code, code);
-    const replacement = await issue(email, `${ref}-new`, 0);
+    const replacement = await issue(email, `${ref}-new`, 0, { existing_account: true });
     assert.equal(replacement.data.balance_usd, 4);
     assert.equal(await opens(replacement.data.link), 200);
   }
