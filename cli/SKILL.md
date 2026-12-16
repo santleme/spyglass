@@ -308,7 +308,7 @@ that the labels are semantically right (`validation.semantic_quality: "not_valid
 `validation.warnings` (empty images, imbalance, duplicates) never block delivery. Structurally
 invalid annotations are dropped before export and recorded in `sanitization` (reason, class,
 image), and boxes extending past the image edge are clipped to the visible part and counted in
-`sanitization.boxes_clipped_to_image` (masks and areas unchanged); any image in `images_potentially_incomplete` lost detections that way (some or all)
+`sanitization.boxes_clipped_to_image` (masks and areas unchanged), and a clipped sliver too thin to represent — zero width or height at YOLO's six decimals — is dropped and recorded as `degenerate_box` in every format instead of widened; any image in `images_potentially_incomplete` lost detections that way (some or all)
 and may be missing annotations, and images in `images_emptied_by_sanitization` lost every
 detection — never present those, or a `zero_objects_after_sanitization` dataset, as trusted
 negatives. For `yolo-seg`, read `polygon_conversion` (identical in `report.json` and

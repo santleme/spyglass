@@ -18,7 +18,12 @@ re-derived from the mask: the model's box and the mask extent are
 different measurements, and swapping one for the other would move
 every box in the dataset, not just the ones past the edge. A box with
 no overlap at all is not clipped into existence; it drops as
-box_outside_image, as before.
+box_outside_image, as before. And a visible sliver so thin that its
+clipped width or height would round to zero in a six-decimal YOLO
+label is not widened into existence either: it drops as
+degenerate_box, recorded, in every format — the dataset's contents
+must not depend on the format, and one unrepresentable box must not
+fail the whole job at validation.
 
 Any image that lost detections here is potentially incomplete — all of
 them (never a genuine negative) or only some (the survivors may not be
@@ -29,6 +34,13 @@ import math
 from collections import Counter
 
 _MAX_DROP_RECORDS = 500
+
+# YOLO labels carry six decimals (export.yolo_lines), so a normalised
+# box dimension at or below half that quantum — 0.5e-6 of the image
+# size — is written as 0.000000: a degenerate box the validator must
+# block. The production predictor rounds its boxes, which keeps this
+# out of reach today, but the gate cannot depend on that.
+_MIN_BOX_FRACTION = 0.5e-6
 
 
 def _is_int(value):
@@ -95,6 +107,16 @@ def _drop_reason(detection, classes, width, height, fmt, polygon_fn):
         return "invalid_mask", None, None
     if not nonempty:
         return "empty_mask", None, None
+    # Judged on the clipped box — the one that would be delivered —
+    # and in every format, not just YOLO: COCO could carry the sliver
+    # as a float, but then the same job would keep or drop a detection
+    # depending on the requested format. Widening it to the smallest
+    # representable size would invent visible extent the model never
+    # claimed, so it drops, recorded, like any degenerate box.
+    clipped = clip_box(box, width, height)
+    if (clipped[2] - clipped[0]) / width <= _MIN_BOX_FRACTION \
+            or (clipped[3] - clipped[1]) / height <= _MIN_BOX_FRACTION:
+        return "degenerate_box", None, None
     if fmt == "yolo-seg" and polygon_fn is not None:
         # The exact polygon the exporter will write, from the full mask.
         # A box-crop shortcut diverges when the mask extends past the box
@@ -141,10 +163,9 @@ class Sanitizer:
                 detection, self.classes, width, height, fmt, polygon_fn)
             if reason is None:
                 # _drop_reason already proved overlap (box_outside_image
-                # otherwise), so the clipped box keeps positive area:
-                # min(x1, width) > max(x0, 0) whenever x1 > x0 and the
-                # box overlaps. Clip before anything downstream —
-                # export, manifest, preview — reads the box.
+                # otherwise) and a representable clipped size
+                # (degenerate_box otherwise). Clip before anything
+                # downstream — export, manifest, preview — reads the box.
                 clipped = clip_box(detection["box"], width, height)
                 if clipped != [float(v) for v in detection["box"]]:
                     self.boxes_clipped += 1

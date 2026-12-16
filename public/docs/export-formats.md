@@ -24,7 +24,7 @@ One text file per image. One line per object:
 <class_id> <x_center> <y_center> <width> <height>
 ```
 
-The four numbers after the class are normalized to 0 to 1, relative to the image size.
+The four numbers after the class are normalized to 0 to 1, relative to the image size, at six decimals. A box whose visible part is so thin that its width or height would round to `0.000000` at that precision is dropped before export and recorded as `degenerate_box` in `sanitization` — in every format, so a dataset's contents do not depend on the format requested — instead of being widened or failing the job.
 
 Example line for a `hand` (class 0):
 

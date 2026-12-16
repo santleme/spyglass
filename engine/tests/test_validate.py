@@ -507,6 +507,39 @@ def test_one_pixel_and_subpixel_slivers_survive_clipping(images, tmp_path):
                        [20.0, 79.0, 60.0, 80.0], [99.5, 10.0, 100.0, 30.0]]
 
 
+@pytest.mark.parametrize("fmt", ["coco", "yolo", "yolo-seg"])
+def test_unrepresentable_sliver_drops_recorded_in_every_format(images, tmp_path, fmt):
+    # A predictor that does not round its boxes can leave a visible
+    # sliver ~1e-7px wide after clipping. In a six-decimal YOLO label
+    # that width is 0.000000 — a degenerate box that used to fail the
+    # whole job at validation. It drops, recorded, in every format
+    # (contents must not depend on format), never widened. The
+    # control box is 0.001px wide — still sub-pixel, but representable
+    # (0.000010 normalised) — and survives clipped.
+    boxes = [(99.9999999, 10.0, 150.0, 30.0),    # right-edge sliver
+             (20.0, 79.9999999, 60.0, 120.0),    # bottom-edge sliver
+             (50.0, 10.0, 50.0000001, 30.0),     # interior, never clipped
+             (99.999, 10.0, 150.0, 30.0)]        # representable control
+    predict = lambda image, concepts: [_detection(box=box) for box in boxes]  # noqa: E731
+    out, report = build(images, tmp_path, fmt, predict=predict, concepts=("hand",))
+    assert report["validation"]["status"] == "passed"
+    assert report["objects"] == 2
+    sanitization = report["sanitization"]
+    assert sanitization["dropped_by_reason"] == {"degenerate_box": 6}
+    # Only the surviving control was clipped; dropped slivers are not
+    # counted as clipped boxes.
+    assert sanitization["boxes_clipped_to_image"] == 2
+    assert len(report["images_potentially_incomplete"]) == 2
+    assert report["images_emptied_by_sanitization"] == []
+    manifest = json.loads((out / "manifest.json").read_text())
+    for entry in manifest["images"]:
+        assert [o["box_xyxy"] for o in entry["objects"]] == \
+            [[99.999, 10.0, 100.0, 30.0]]
+    if fmt == "yolo":
+        line = (out / "labels" / "000000.txt").read_text().split()
+        assert line[3] == "0.000010"  # the control's written width
+
+
 def test_box_with_no_overlap_drops_instead_of_clipping_to_degenerate(images, tmp_path):
     # Fully outside on each side, in the corner, and flush against the
     # edge from outside: clipping any of these would degenerate to
