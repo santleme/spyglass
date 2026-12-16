@@ -1014,15 +1014,29 @@ async function createInvite(env: Env, origin: string, input: { email: string; ba
     throw new Fail(409, "invite_ref_conflict", "This ref was already used for a different email or amount.");
   }
   // The rebuilt link must still be the active one: a concurrent replacement
-  // between the reads and the batch must not be reported as working.
-  checkPrior(await readPrior());
+  // between the reads and the batch must not be reported as working. But
+  // every earlier check passed, so a replacement seen only now landed while
+  // this call ran — after its grant committed. Reporting that as a failure
+  // invites a second grant to "fix" it, so say what happened instead: the
+  // grant stands, this link is already replaced, use the newest one. A
+  // retry that starts after the replacement still fails invite_revoked at
+  // the first check above.
+  let linkReplaced = false;
+  try {
+    checkPrior(await readPrior());
+  } catch (error) {
+    if (!(error instanceof Fail) || error.code !== "invite_revoked") throw error;
+    linkReplaced = true;
+  }
   const accountCreated = owner.id === freshId;
   const balanceMicro = await balance(env, owner.id);
   // The code sits after "#", so it is never sent to the server or written to its logs.
   const link = `${origin}/join#${invite}`;
-  const message = `You are in the spyglass private beta with ${dollars(balanceMicro)} of free processing balance. Video is $0.10 per minute at 1 frame per second, images are $2 per 1,000, and object discovery is included with annotation.\n\nOpen your private link to get started:\n${link}`;
+  const message = linkReplaced
+    ? `Granted ${dollars(grantMicro)} to ${email} (balance ${dollars(balanceMicro)}), but a newer invite replaced this link while granting, so this link no longer works. Use the newest link instead; do not grant again to fix the link.`
+    : `You are in the spyglass private beta with ${dollars(balanceMicro)} of free processing balance. Video is $0.10 per minute at 1 frame per second, images are $2 per 1,000, and object discovery is included with annotation.\n\nOpen your private link to get started:\n${link}`;
   let emailed = false;
-  if (env.RESEND_API_KEY && env.MAIL_FROM) {
+  if (!linkReplaced && env.RESEND_API_KEY && env.MAIL_FROM) {
     const sent = await fetch("https://api.resend.com/emails", {
       method: "POST",
       headers: { authorization: `Bearer ${env.RESEND_API_KEY}`, "content-type": "application/json", "idempotency-key": `invite-${inviteHash}` },
@@ -1030,19 +1044,25 @@ async function createInvite(env: Env, origin: string, input: { email: string; ba
     }).catch(() => null);
     emailed = Boolean(sent?.ok);
   }
-  return { email, account_created: accountCreated, balance_micro: balanceMicro, balance_usd: usd(balanceMicro), link, emailed, ...(emailed ? {} : { message }) };
+  return { email, account_created: accountCreated, balance_micro: balanceMicro, balance_usd: usd(balanceMicro), link, link_replaced: linkReplaced, emailed, ...(emailed ? {} : { message }) };
 }
 
 const escape = (value: string) => value.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
-async function adminPage(env: Env, notice = "", topUpEmail = "") {
+async function adminPage(env: Env, notice = "", topUpEmail = "", topUpBalanceUsd = "20") {
   const people = await env.DB.prepare("SELECT u.email, COALESCE(SUM(CASE WHEN l.unit = 'micro_usd' THEN l.amount ELSE 0 END), 0) AS balance_micro FROM users u LEFT JOIN ledger l ON l.user_id = u.id GROUP BY u.id ORDER BY u.created_at DESC LIMIT 100").all<{ email: string; balance_micro: number }>();
-  const form = (who: string, label: string) => `<form method="post" action="/admin/approve">${who}
-<input name="balance_usd" type="number" min="0" max="1000" step="0.01" value="20" aria-label="Free balance in US dollars" required><button>${label}</button></form>`;
+  // Every rendered form carries its own nonce, and the nonce becomes the
+  // issuance ref: resubmitting the same form (double click, browser retry)
+  // replays that one issuance, while any other form — Create link after
+  // Add balance, even seconds later — is a new issuance with a new ref.
+  const form = (who: string, label: string, balanceUsd = "20") => `<form method="post" action="/admin/approve">${who}<input type="hidden" name="nonce" value="${crypto.randomUUID()}">
+<input name="balance_usd" type="number" min="0" max="1000" step="0.01" value="${escape(balanceUsd)}" aria-label="Free balance in US dollars" required><button>${label}</button></form>`;
   // The list below only holds the 100 most recent accounts, so the refusal
   // notice carries its own top-up form for the email it names: the way out
-  // it offers is always on the page, listed or not.
-  const topUp = topUpEmail ? form(`<input type="hidden" name="email" value="${escape(topUpEmail)}"><input type="hidden" name="existing_account" value="1">`, "Add balance and new link") : "";
+  // it offers is always on the page, listed or not. It carries the amount
+  // that was just typed, so resending a link for $0 cannot quietly become
+  // a $20 grant.
+  const topUp = topUpEmail ? form(`<input type="hidden" name="email" value="${escape(topUpEmail)}"><input type="hidden" name="existing_account" value="1">`, "Add balance and new link", topUpBalanceUsd) : "";
   return html(`${notice}${topUp}<h2>Invite someone</h2>${form('<input type="email" name="email" placeholder="Their email" required>', "Create link")}<h2>People with access</h2>` +
     people.results.map((u) => `<article><p>${escape(u.email)}: <b>${escape(dollars(u.balance_micro))}</b> balance</p>${form(`<input type="hidden" name="email" value="${escape(u.email)}"><input type="hidden" name="existing_account" value="1">`, "Add balance and new link")}</article>`).join(""));
 }
@@ -1228,17 +1248,26 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
     if (!signedIn) return html(LOGIN, 401);
     if (path === "/admin/approve") {
       const email = String(form.get("email")).trim().toLowerCase();
-      // The minute is part of the ledger ref, so a double click cannot grant twice.
+      const balanceUsd = Number(form.get("balance_usd"));
+      const nonce = String(form.get("nonce") ?? "");
+      // The form's own nonce is the ledger ref, so a double click replays
+      // one issuance and cannot grant twice, while every other rendered
+      // form is a separate issuance. A form without a nonce predates this
+      // page version; refuse it instead of inventing a ref for it.
       // Only the per-person form below the list sets existing_account: the
       // invite form must never silently land on an account that exists.
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(nonce))
+        return adminPage(env, `<p>That form is out of date, so nothing was granted. Use one of the forms below:</p>`);
       let made;
       try {
-        made = await createInvite(env, url.origin, { email, balance_usd: Number(form.get("balance_usd")), ref: `beta-${email}-${Math.floor(now() / 60)}`, existing_account: form.get("existing_account") === "1" });
+        made = await createInvite(env, url.origin, { email, balance_usd: balanceUsd, ref: `beta-${email}-${nonce}`, existing_account: form.get("existing_account") === "1" });
       } catch (error) {
         if (error instanceof Fail && error.code === "account_exists")
-          return adminPage(env, `<p><b>${escape(email)}</b> already has an account, so no new invite was created and nothing was granted. Use a different email for a fresh account, or top up that account on purpose:</p>`, email);
+          return adminPage(env, `<p><b>${escape(email)}</b> already has an account, so no new invite was created and nothing was granted. Use a different email for a fresh account, or top up that account on purpose:</p>`, email, String(balanceUsd));
         throw error;
       }
+      if (made.link_replaced)
+        return adminPage(env, `<p>Granted: <b>${escape(email)}</b>: ${escape(dollars(made.balance_micro))} balance (${made.account_created ? "new account" : "existing account"}). A newer invite replaced this form's link while granting, so that link no longer works — send the newest link instead. Do not grant again to fix the link.</p>`);
       const mail = `mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent("Your spyglass beta access")}&body=${encodeURIComponent(`You are in. Open your private link:\n${made.link}`)}`;
       return adminPage(env, `<p>Ready: <b>${escape(email)}</b>: ${escape(dollars(made.balance_micro))} balance (${made.account_created ? "new account" : "existing account"}). ${made.emailed ? "The link was emailed." : `Send them this link (<a href="${escape(mail)}">open in your email app</a>):`}</p><pre>${escape(made.link)}</pre>`);
     }
