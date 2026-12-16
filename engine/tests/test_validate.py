@@ -580,3 +580,47 @@ def test_validator_yolo_seg_manifest_beyond_box_blocks_once(images, tmp_path):
     validation = validate_dataset(out)
     assert validation["status"] == "failed"
     assert len(_beyond_errors(validation)) == 1
+
+
+def test_yolo_near_twin_boxes_pass_in_both_detection_orders(tmp_path):
+    # Regression: two same-class boxes 0.01px apart in a 4K frame.
+    # 6-decimal YOLO labels reconstruct box A's left edge at
+    # 100.99968px — within the 0.00768px tolerance (2e-6 * 3840) of
+    # box B's 101.007 — so a greedy box match could pair B with A's
+    # label line and then fail A against B's line (101.00736, 0.01036
+    # away): a valid job dying as box_mismatch after inference, in
+    # detection order [B, A] but not [A, B]. The exporter writes
+    # label line i and manifest object i from the same detection, so
+    # the validator pairs by position and both orders pass.
+    folder = tmp_path / "in"
+    folder.mkdir()
+    Image.new("RGB", (3840, 2160), "white").save(folder / "a.png")
+    box_a = [100.997, 100.0, 224.447, 300.0]
+    box_b = [101.007, 100.0, 224.447, 300.0]
+
+    def detection(box):
+        mask = np.zeros((2160, 3840), bool)
+        mask[100:300, 101:224] = True
+        return {"class_id": 0, "score": 0.9, "box": list(box), "mask": mask}
+
+    for index, boxes in enumerate(([box_a, box_b], [box_b, box_a])):
+        out = tmp_path / f"out-{index}"
+        report = annotate([folder], ["hand"], out,
+                          lambda image, concepts, b=boxes:
+                          [detection(box) for box in b], "yolo")
+        assert report["validation"]["status"] == "passed", boxes
+        assert report["objects"] == 2
+        manifest = json.loads((out / "manifest.json").read_text())
+        assert [o["box_xyxy"] for o in manifest["images"][0]["objects"]] == boxes
+        assert len((out / "labels" / "000000.txt").read_text().splitlines()) == 2
+
+    # The positional contract is also the check: manifest objects
+    # swapped against their label lines diverge (a score would ride
+    # with the wrong line) and still block as box_mismatch.
+    out = tmp_path / "out-0"
+    rewrite(out / "manifest.json",
+            lambda d: d["images"][0].update(
+                objects=d["images"][0]["objects"][::-1]))
+    validation = validate_dataset(out)
+    assert validation["status"] == "failed"
+    assert "box_mismatch" in codes(validation)

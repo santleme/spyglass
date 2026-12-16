@@ -112,17 +112,25 @@ def build_yolo(fmt):
     (out / "labels").mkdir()
     names = "".join(f"  {i}: {json.dumps(c)}\n" for i, c in enumerate(CLASSES))
     (out / "data.yaml").write_text(f"train: images\nval: images\nnames:\n{names}")
-    for i in range(FRAMES):
+    # Each label derives from its manifest object's box_xyxy, in
+    # manifest order — the exporter contract the validator pairs by.
+    # (Writing one shared box for every object made the fixture a
+    # dataset the validator correctly rejects as box_mismatch.)
+    manifest = json.loads((out / "manifest.json").read_text())
+    for i, entry in enumerate(manifest["images"]):
         lines = []
-        for j in range(OBJECTS):
+        for obj in entry["objects"]:
+            x0, y0, x1, y1 = obj["box_xyxy"]
+            cx, cy = (x0 + x1) / 2 / W, (y0 + y1) / 2 / H
             if fmt == "yolo":
-                lines.append(f"{j % 3} 0.156250 0.277778 0.156250 0.277778")
+                lines.append(f"{obj['class_id']} {cx:.6f} {cy:.6f} "
+                             f"{(x1 - x0) / W:.6f} {(y1 - y0) / H:.6f}")
             else:
                 points = []
-                for k in range(20):  # 20-point polygon
+                for k in range(20):  # 20-point polygon around the box centre
                     angle = 2 * np.pi * k / 20
-                    points.append(f"{0.15625 + 0.07 * np.cos(angle):.6f} {0.277778 + 0.12 * np.sin(angle):.6f}")
-                lines.append(f"{j % 3} " + " ".join(points))
+                    points.append(f"{cx + 0.07 * np.cos(angle):.6f} {cy + 0.12 * np.sin(angle):.6f}")
+                lines.append(f"{obj['class_id']} " + " ".join(points))
         (out / "labels" / f"{i:06d}.txt").write_text("\n".join(lines) + "\n")
     return out
 

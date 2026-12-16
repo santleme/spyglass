@@ -207,37 +207,32 @@ def _check_polygon(points, width, height, where, issues):
 
 
 def _boxes_match(delivered, repeated, tolerance):
-    """Same multiset of (class, box), each pair within tolerance.
+    """Annotation i is manifest object i: same class, box within tolerance.
 
-    Not a sorted elementwise compare: float reconstruction (COCO
-    x+w, YOLO centre/size) moves a corner by ~1e-15..1e-6 of the
-    image, enough to flip the sort order of boxes sharing an edge
-    and pair each box with the wrong twin. Bucket by class and 1px
-    cell of the top-left corner (tolerance is far below 1px for any
-    real image), then match greedily inside the neighbouring cells.
+    Order is an exporter contract, not an accident to search around:
+    the pipeline builds the manifest objects from the same detections
+    list, in the same order, that export.yolo_lines turns into label
+    lines (its `written` preserves input order, and the manifest is
+    built from `written`) and that export.coco turns into annotations
+    (records and detections in order, grouped by image). Pairing by
+    position is therefore exact — and it is also what ties a manifest
+    score, which lives nowhere else, to its label line.
+
+    Any search over the boxes can pair one with the wrong twin and
+    then fail its partner: two same-class boxes 0.01px apart in a 4K
+    frame reconstruct from 6-decimal YOLO labels to within tolerance
+    (2e-6 * 3840 = 0.00768px) of each other, and a greedy bucket match
+    grabbed the twin first, leaving the second box unmatched — a
+    valid job dying as box_mismatch after inference, in one detection
+    order but not the other. A reordered manifest or label file is a
+    divergence from the exporter contract and reports box_mismatch.
     """
-    buckets = {}
-    for class_id, box in delivered:
-        key = (class_id, int(box[0] // 1), int(box[1] // 1))
-        buckets.setdefault(key, []).append(box)
-    for class_id, box in repeated:
-        cell_x, cell_y = int(box[0] // 1), int(box[1] // 1)
-        matched = None
-        for dx in (-1, 0, 1):
-            for dy in (-1, 0, 1):
-                for candidate in buckets.get((class_id, cell_x + dx, cell_y + dy), []):
-                    if all(abs(a - b) <= tolerance
-                           for a, b in zip(candidate, box, strict=True)):
-                        matched = candidate
-                        break
-                if matched is not None:
-                    break
-            if matched is not None:
-                break
-        if matched is None:
-            return False
-        buckets[(class_id, int(matched[0] // 1), int(matched[1] // 1))].remove(matched)
-    return True
+    return len(delivered) == len(repeated) and all(
+        delivered_class == repeated_class
+        and all(abs(a - b) <= tolerance
+                for a, b in zip(delivered_box, repeated_box, strict=True))
+        for (delivered_class, delivered_box), (repeated_class, repeated_box)
+        in zip(delivered, repeated, strict=True))
 
 
 def _manifest_images(output, manifest, classes, issues, count_beyond):
@@ -632,9 +627,10 @@ def validate_dataset(output):
                              f"manifest holds {manifest_per_class.get(index, 0)}")
         # The manifest repeats every delivered box. Judging the
         # annotation copy once (above) is only sound if the manifest
-        # copy is the same box, so prove that here: same multiset of
-        # (class, box) per image, order-free. YOLO-seg has no label
-        # box to compare; its manifest box was judged directly.
+        # copy is the same box, so prove that here, position by
+        # position: annotation i is manifest object i, by exporter
+        # contract (see _boxes_match). YOLO-seg has no label box to
+        # compare; its manifest box was judged directly.
         if fmt in ("coco", "yolo"):
             for image in images:
                 delivered = counted["boxes"].get(image["name"], [])
