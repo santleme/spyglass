@@ -6,6 +6,8 @@ import cv2
 import numpy as np
 from pycocotools import mask as coco_mask
 
+from .sanitize import clip_box
+
 FORMATS = ("coco", "yolo", "yolo-seg")
 
 
@@ -276,6 +278,11 @@ def yolo_lines(detections, width, height, segmentation):
     valid polygon, and everything that describes the dataset must skip
     it too. `polygon_conversion` is the magnitude accounting block for
     segmentation, None for detection (no polygon conversion happens).
+
+    Order is a contract: lines and `written` preserve input order, so
+    line i describes written[i]. The pipeline builds the manifest
+    objects from `written` in that order, and the validator pairs
+    label line i with manifest object i on that basis.
     """
     lines, written = [], []
     conversion = empty_polygon_conversion() if segmentation else None
@@ -294,7 +301,13 @@ def yolo_lines(detections, width, height, segmentation):
                 continue
             values = [clamp(v / (width if i % 2 == 0 else height)) for i, v in enumerate(points)]
         else:
-            x0, y0, x1, y1 = d["box"]
+            # The sanitizer already clipped (and counted) this box;
+            # re-applying the same rule keeps a direct export call
+            # from writing a box past the edge. Clipping the corners
+            # first is what makes the normalised centre/size describe
+            # the visible part — clamping centre and size separately
+            # (the clamp below) cannot.
+            x0, y0, x1, y1 = clip_box(d["box"], width, height)
             values = [clamp((x0 + x1) / 2 / width), clamp((y0 + y1) / 2 / height),
                       clamp((x1 - x0) / width), clamp((y1 - y0) / height)]
         lines.append(" ".join([str(d["class_id"]), *(f"{v:.6f}" for v in values)]))
@@ -303,13 +316,22 @@ def yolo_lines(detections, width, height, segmentation):
 
 
 def coco(classes, records):
-    """records: [(file_name, width, height, detections)]. Masks are stored losslessly as RLE."""
+    """records: [(file_name, width, height, detections)]. Masks are stored losslessly as RLE.
+
+    Order is a contract: annotations are written grouped by record,
+    detections in input order, so an image's annotation i describes
+    the same detection as its manifest object i — the pairing the
+    validator checks.
+    """
     out = {"images": [], "annotations": [],
            "categories": [{"id": i + 1, "name": name} for i, name in enumerate(classes)]}
     for image_id, (file_name, width, height, detections) in enumerate(records, 1):
         out["images"].append({"id": image_id, "file_name": file_name, "width": width, "height": height})
         for d in detections:
-            x0, y0, x1, y1 = d["box"]
+            # Same safeguard as yolo_lines: sanitizer-clipped already,
+            # clipped again here so COCO never carries a box past the
+            # edge. Mask RLE and area below stay exact and untouched.
+            x0, y0, x1, y1 = clip_box(d["box"], width, height)
             out["annotations"].append({
                 "id": len(out["annotations"]) + 1, "image_id": image_id, "category_id": d["class_id"] + 1,
                 "bbox": [x0, y0, x1 - x0, y1 - y0], "segmentation": rle(d["mask"]),

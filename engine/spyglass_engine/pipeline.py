@@ -664,6 +664,10 @@ def annotate(inputs, concepts, output, predict, fmt="coco", max_frames=500, inte
             f"{polygon_conversion['unrepresentable_components']} unrepresentable components dropped; "
             "see polygon_conversion in this report. COCO RLE keeps the exact mask."]
            if polygon_conversion is not None and polygon_conversion["lossy_instances"] else [])
+        + ([f"{sanitization['boxes_clipped_to_image']} boxes extended past the image edge "
+            "and were clipped to the visible part; masks and areas are unchanged. "
+            "See sanitization.boxes_clipped_to_image in this report."]
+           if sanitization["boxes_clipped_to_image"] else [])
         + ([f"{sanitization['dropped_total']} structurally invalid annotations were dropped "
             "before export; see sanitization in this report."] if sanitization["dropped_total"] else [])
         + ([f"{len(sanitization['images_potentially_incomplete'])} images lost detections to "

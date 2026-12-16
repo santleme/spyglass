@@ -6,7 +6,7 @@
       "type": "skill-md",
       "description": "Set up Spyglass and turn images or videos into annotated computer vision datasets. For dataset requests, read the authorized workspace locally, infer the workflow from evidence and ask only for decisions or permissions that cannot be inferred.",
       "url": "https://spyglass.run/skill.md",
-      "digest": "sha256:493a3b4509660703eb5035bcd3dfd76e44bd6fdc7c95ae4382ae25418f121efa"
+      "digest": "sha256:18331469a6a794501d0184f0f910669e0d4ac3b398e552b2f866452c8bdc0aff"
     }
   ]
 }

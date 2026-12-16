@@ -14,7 +14,7 @@ spyglass annotate ./video.mp4 --objects "hand" --format yolo-seg --max-cost 0.50
 
 ## COCO
 
-One `annotations.json` describes every image and every object. Each object has its `bbox` as `[x, y, width, height]` in pixels, its mask as RLE, and its score. `category_id` starts at `1`, in the order of `--objects`.
+One `annotations.json` describes every image and every object. Each object has its `bbox` as `[x, y, width, height]` in pixels, its mask as RLE, and its score. Boxes are clipped to the image bounds: an object cut off by the frame gets the box of its visible part, in COCO, YOLO, the manifest and the preview alike (counted in `sanitization.boxes_clipped_to_image`); the mask and area stay exact. `category_id` starts at `1`, in the order of `--objects`.
 
 ## YOLO
 
@@ -24,7 +24,7 @@ One text file per image. One line per object:
 <class_id> <x_center> <y_center> <width> <height>
 ```
 
-The four numbers after the class are normalized to 0 to 1, relative to the image size.
+The four numbers after the class are normalized to 0 to 1, relative to the image size, at six decimals. A box whose visible part is so thin that its width or height would round to `0.000000` at that precision is dropped before export and recorded as `degenerate_box` in `sanitization` — in every format, so a dataset's contents do not depend on the format requested — instead of being widened or failing the job.
 
 Example line for a `hand` (class 0):
 
