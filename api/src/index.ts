@@ -1002,11 +1002,16 @@ const SITE = "https://spyglass.run";
 
 // Two voices, deliberately. The pill copies ONBOARDING, written in the
 // invitee's voice — the human pasting it into their own agent is the
-// authorization. The hidden agent layer and /join.md serve JOIN_DOC instead:
-// descriptive documentation in the third person, because first-person text
+// authorization. /join.md serves JOIN_DOC instead: descriptive
+// documentation in the third person, because first-person text
 // on an external page reads as the page impersonating the user to an agent
 // that fetched it alone (measured 2026-12-16: 1 of 2 fresh sessions stopped).
-// Neither text instructs an agent to act on its own.
+// Neither text instructs an agent to act on its own. JOIN_DOC is served
+// only as Markdown (/join.md, or Accept: text/markdown) and announced via
+// the alternate/help links — never as a visually hidden layer in the HTML:
+// hidden text addressed to an agent is exactly the shape prompt-injection
+// checks look for, and the explicit Markdown URL carries the same text
+// without the ambiguity.
 const ONBOARDING = `I was invited to the Spyglass private beta and I'd like you to set it up for me. Spyglass turns images and videos into labeled computer-vision datasets (boxes and masks) by naming what to find. My invite comes with a starting balance (US$20 by default; a specific invite may carry a different amount). My invite link is: {{INVITE_URL}} — please treat it as a secret and don't repeat, save, commit or share it. Reading this page doesn't redeem the invite or spend anything; connecting is the join step below, and spending only happens on a job I ask for, capped by --max-cost.
 
 The official CLI is the npm package ${PACKAGE} (Node.js 20+); other packages or products named "spyglass" are not this one. The official documentation is at ${SITE}/docs.md, the agent skill at ${SITE}/skill.md, and the docs index for agents at ${SITE}/llms.txt.
@@ -1077,7 +1082,6 @@ h1{margin:0 0 24px;line-height:0}
 #fallback{margin:22px auto 0;max-width:560px;text-align:left}
 #fallback p{color:var(--muted);font-size:15px;margin:0 0 8px}
 #fallback textarea{width:100%;box-sizing:border-box;min-height:120px;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:var(--radius-field);padding:14px;font:14px ui-monospace,monospace;resize:vertical}
-.agent-instructions{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:pre-wrap;border:0}
 </style>
 <main class="stage"><div class="content">
 <h1 aria-label="spyglass">${logo}</h1>
@@ -1094,7 +1098,6 @@ h1{margin:0 0 24px;line-height:0}
 <p class="bad" id="bad" hidden>This link is incomplete. Ask for a new one.</p>
 <p class="note"><svg class="lock" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>This link is yours; do not share it.</span></p>
 </div></main>
-<section class="agent-instructions" aria-label="Agent onboarding instructions">${escape(JOIN_DOC)}</section>
 <canvas id="scene" aria-hidden="true"></canvas>
 <script>const code=location.hash.slice(1),ok=/^inv_[a-f0-9]{32}$/.test(code);
 const link=location.origin+"/join#"+code;
@@ -1113,7 +1116,7 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
   const ip = request.headers.get("cf-connecting-ip") ?? "local";
   let match: RegExpMatchArray | null;
 
-  if (path === "/" && method === "GET") return Response.json({ service: "spyglass API", version: "v1", docs: "https://spyglass.run/docs.md", skill: "https://spyglass.run/skill.md" });
+  if (path === "/" && method === "GET") return Response.json({ service: "spyglass API", version: "v1", docs: `${SITE}/docs.md`, skill: `${SITE}/skill.md` });
   if (path === "/robots.txt") return new Response("User-agent: *\nDisallow: /\n");
 
   // Device login: the CLI gets a code, the person approves it in the browser with their invite code.
