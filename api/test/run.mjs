@@ -57,7 +57,7 @@ try {
   ], { cwd: root, stdio: "inherit" });
   await waitForWorker();
 
-  testsProcess = spawn(process.execPath, ["--test", "test/api.test.mjs", "test/verify.test.mjs", "test/money.test.mjs"], {
+  testsProcess = spawn(process.execPath, ["--test", "test/api.test.mjs", "test/verify.test.mjs", "test/money.test.mjs", "test/migration.test.mjs"], {
     cwd: root, stdio: "inherit", env: {
       ...process.env,
       TEST_ADMIN_SECRET: fixtureVars.ADMIN_SECRET,

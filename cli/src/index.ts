@@ -679,9 +679,12 @@ program.command("join").argument("<link>").action(async (link: string) => {
   if (!url || !url.hash.startsWith("#inv_")) throw new CliError("That is not an invite link.", 2, "bad_input");
   program.setOptionValue("api", url.origin);
   const api = await apiUrl();
-  const reply = await json<{ token: string; email: string }>("/v1/auth/invite", { invite: url.hash.slice(1) }, {}, true);
+  const reply = await json<{ token: string; user_id: string; email: string | null; balance_micro: number; balance_usd: number }>("/v1/auth/invite", { invite: url.hash.slice(1) }, {}, true);
   await save(api, reply.token);
-  print({ ok: true, email: reply.email }, `Logged in as ${reply.email}. Try: spyglass balance`);
+  // The email is only a label (it may be shared or absent); the account is
+  // its user_id, and the join answer carries its exact balance.
+  print({ ok: true, user_id: reply.user_id, email: reply.email, balance_micro: reply.balance_micro, balance_usd: reply.balance_usd },
+    `Logged in as ${reply.email ?? reply.user_id} with ${dollars(reply.balance_micro)} balance. Try: spyglass balance`);
 });
 
 program.command("logout").action(async () => {
@@ -690,8 +693,8 @@ program.command("logout").action(async () => {
   print({ ok: true }, "Logged out.");
 });
 program.command("whoami").action(async () => {
-  const me = await json<{ email: string }>("/v1/me");
-  print(me, me.email);
+  const me = await json<{ user_id: string; email: string | null }>("/v1/me");
+  print(me, me.email ?? me.user_id);
 });
 program.command("balance").action(async () => {
   const data = await json<{ balance_micro: number; balance_usd: number; history: unknown[] }>("/v1/balance");
@@ -1155,13 +1158,13 @@ annotation(program.command("annotate"))
 
 program.command("limits").action(async () => {
   const [me, balance, jobs] = await Promise.all([
-    json<{ email: string }>("/v1/me"),
+    json<{ user_id: string; email: string | null }>("/v1/me"),
     json<{ balance_micro: number; balance_usd: number; unit: string }>("/v1/balance"),
     json<{ jobs: Job[] }>("/v1/jobs?active=1"),
   ]);
   const active = jobs.jobs.filter((j) => ["uploading", "queued", "processing"].includes(j.state));
-  const data = { email: me.email, balance_micro: balance.balance_micro, balance_usd: balance.balance_usd, unit: balance.unit, active_jobs: active.length, active_job_ids: active.map((j) => j.id) };
-  print(data, `${me.email}: ${dollars(balance.balance_micro)} balance, ${active.length} active job(s)${active.length ? " (" + data.active_job_ids.join(", ") + ")" : ""}.`);
+  const data = { user_id: me.user_id, email: me.email, balance_micro: balance.balance_micro, balance_usd: balance.balance_usd, unit: balance.unit, active_jobs: active.length, active_job_ids: active.map((j) => j.id) };
+  print(data, `${me.email ?? me.user_id}: ${dollars(balance.balance_micro)} balance, ${active.length} active job(s)${active.length ? " (" + data.active_job_ids.join(", ") + ")" : ""}.`);
 });
 program.command("doctor").action(async () => {
   const checks: Record<string, unknown> = { version: program.version(), node: process.version, json_mode: jsonMode(), reachable: false, authenticated: false };
@@ -1197,15 +1200,15 @@ program.command("doctor").action(async () => {
     return;
   }
   try {
-    const me = await json<{ email: string }>("/v1/me");
-    checks.authenticated = true; checks.email = me.email;
+    const me = await json<{ user_id: string; email: string | null }>("/v1/me");
+    checks.authenticated = true; checks.user_id = me.user_id; checks.email = me.email;
   } catch (error) {
     checks.problem = error instanceof Error ? error.message : String(error);
     print(checks, `spyglass ${checks.version}: ${checks.api} reachable, but ${checks.problem}${checks.hint ? " " + checks.hint : ""}`);
     process.exitCode = error instanceof CliError ? error.exit : 1;
     return;
   }
-  print(checks, `spyglass ${checks.version} on node ${process.version}: ${checks.api} reachable, logged in as ${checks.email}.${checks.hint ? " " + checks.hint : ""}`);
+  print(checks, `spyglass ${checks.version} on node ${process.version}: ${checks.api} reachable, logged in as ${checks.email ?? checks.user_id}.${checks.hint ? " " + checks.hint : ""}`);
 });
 program.command("jobs").action(async () => {
   const data = await json<{ jobs: Job[] }>("/v1/jobs");

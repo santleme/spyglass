@@ -52,11 +52,11 @@ spyglass balance
 | Method and path | Does |
 |---|---|
 | `GET /` | Service name, API version and documentation links. No authentication. |
-| `POST /v1/auth/invite` | Body `{"invite": "..."}`. Returns a token and the account email. |
+| `POST /v1/auth/invite` | Body `{"invite": "..."}`. Returns a token, the account `user_id`, its optional email label and its exact balance (`balance_micro`/`balance_usd`). Each invite link opens its own isolated account; an email label may be shared by several accounts or absent. |
 | `POST /v1/auth/device` | Starts a browser login. Returns `device_code`, `user_code` and `verification_url`. |
 | `POST /v1/auth/token` | Body `{"device_code": "..."}`. Returns a token once the login is confirmed. |
 | `POST /v1/auth/logout` | Revokes the current token. |
-| `GET /v1/me` | The account email. |
+| `GET /v1/me` | The account `user_id` and its optional email label (`null` when none was given). |
 | `GET /v1/balance` | The balance, its unit and recent ledger entries. |
 
 ### Estimates

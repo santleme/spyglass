@@ -352,15 +352,21 @@ test("approving a request grants once and returns a usable message", async () =>
 
 test("reissuing a replaced invite cannot revive the revoked link", async () => {
   const email = `rotate-${run}@example.com`;
-  const issue = (ref, balance_usd, extra = {}) => call("/v1/admin/invites", {
-    method: "POST", token: vars.ADMIN_SECRET, json: { email, balance_usd, ref, ...extra },
+  const issue = (ref, balance_usd) => call("/v1/admin/invites", {
+    method: "POST", token: vars.ADMIN_SECRET, json: { email, balance_usd, ref },
   });
   const original = await issue(`rotate-old-${run}`, 7);
   assert.equal(original.status, 200);
   assert.equal(original.data.account_created, true);
   const oldCode = original.data.link.split("#")[1];
-  const replacement = await issue(`rotate-new-${run}`, 9, { existing_account: true });
+  // Replacing the link is a top-up on that exact account, by user_id.
+  const replacement = await call("/v1/admin/top-ups", {
+    method: "POST", token: vars.ADMIN_SECRET,
+    json: { user_id: original.data.user_id, balance_usd: 9, ref: `rotate-new-${run}` },
+  });
   assert.equal(replacement.status, 200);
+  assert.equal(replacement.data.account_created, false);
+  assert.equal(replacement.data.balance_micro, 16_000_000);
   const newCode = replacement.data.link.split("#")[1];
   assert.notEqual(newCode, oldCode);
   assert.equal((await call("/v1/auth/invite", { method: "POST", json: { invite: oldCode } })).status, 401);
@@ -371,16 +377,15 @@ test("reissuing a replaced invite cannot revive the revoked link", async () => {
   assert.equal((await call("/v1/auth/invite", { method: "POST", json: { invite: newCode } })).status, 200);
 });
 
-// Regression (blind test v2, 2026-12-16): a "fresh" invite issued for an
-// email that already had an account silently landed on that account — its
-// balance and job history — instead of a clean new one. A new invite must
-// create an isolated account, and reusing an existing email must be an
-// explicit, refused-by-default choice.
-test("invites create isolated accounts and never silently reuse an existing email", async () => {
-  const inviteFor = (name, balance_usd) => call("/v1/admin/invites", {
-    method: "POST", token: vars.ADMIN_SECRET,
-    json: { email: `${name}-${run}@example.com`, balance_usd, ref: `iso-${name}-${run}` },
-  });
+// Regression (blind tests v2-v4, 2026-12-16/17): a "fresh" invite for an
+// email that already had an account first silently landed on that account
+// (its balance and job history), and the fix after that refused the
+// invite unless a never-used email was invented. Neither is the product:
+// creating an invite ALWAYS creates a new isolated account with exactly
+// the granted balance and an empty history. The email is an optional
+// label, never an identity or a key.
+test("every invite creates a new isolated account, whatever the email label", async () => {
+  const invite = (json) => call("/v1/admin/invites", { method: "POST", token: vars.ADMIN_SECRET, json });
   const join = async (link) => {
     const login = await call("/v1/auth/invite", {
       method: "POST", json: { invite: link.split("#")[1] }, headers: { "cf-connecting-ip": `iso${Math.random()}` },
@@ -389,15 +394,31 @@ test("invites create isolated accounts and never silently reuse an existing emai
     return login.data;
   };
 
-  const firstInvite = await inviteFor("iso-a", 20);
-  const secondInvite = await inviteFor("iso-b", 20);
+  // Two deliberate issuances with the SAME email label: two accounts,
+  // exact balances, empty histories, different links and user_ids.
+  const email = `iso-same-${run}@example.com`;
+  const firstInvite = await invite({ email, balance_usd: 20, ref: `iso-first-${run}` });
+  const secondInvite = await invite({ email, balance_usd: 20, ref: `iso-second-${run}` });
+  assert.equal(firstInvite.status, 200, JSON.stringify(firstInvite.data));
+  assert.equal(secondInvite.status, 200, JSON.stringify(secondInvite.data));
   assert.equal(firstInvite.data.account_created, true);
-  assert.equal(secondInvite.data.account_created, true);
+  assert.equal(secondInvite.data.account_created, true, "the second invite is a new account, not a refusal or a top-up");
+  assert.notEqual(firstInvite.data.user_id, secondInvite.data.user_id);
+  assert.notEqual(firstInvite.data.link, secondInvite.data.link);
+  assert.equal(firstInvite.data.balance_micro, 20_000_000);
+  assert.equal(secondInvite.data.balance_micro, 20_000_000, "the second account holds exactly its own grant");
+
   const a = await join(firstInvite.data.link);
   const b = await join(secondInvite.data.link);
-  assert.notEqual(a.email, b.email);
-  assert.equal((await call("/v1/me", { token: a.token })).data.email, a.email);
-  assert.equal((await call("/v1/me", { token: b.token })).data.email, b.email);
+  assert.equal(a.email, email);
+  assert.equal(b.email, email, "the label is shared; the accounts are not");
+  assert.notEqual(a.user_id, b.user_id);
+  // Join shows the exact balance of the account being joined.
+  assert.equal(a.balance_micro, 20_000_000);
+  assert.equal(b.balance_micro, 20_000_000);
+  assert.equal(b.balance_usd, 20);
+  assert.equal((await call("/v1/me", { token: a.token })).data.user_id, a.user_id);
+  assert.equal((await call("/v1/me", { token: b.token })).data.user_id, b.user_id);
 
   // A job on A is invisible to B: not in B's list, not readable by id, and
   // B's balance history holds only B's own grant.
@@ -407,35 +428,61 @@ test("invites create isolated accounts and never silently reuse an existing emai
   assert.equal((await call(`/v1/jobs/${jobA.id}`, { token: b.token })).status, 404);
   const balanceB = (await call("/v1/balance", { token: b.token })).data;
   assert.equal(balanceB.balance_micro, 20_000_000, "B keeps its own untouched grant");
-  assert.deepEqual(balanceB.history.map((row) => row.ref), [`iso-iso-b-${run}`]);
+  assert.deepEqual(balanceB.history.map((row) => row.ref), [`iso-second-${run}`]);
 
-  // A new ref for A's email without the explicit flag is refused and
-  // changes nothing: no grant, and A's current link keeps working.
-  const reuse = await call("/v1/admin/invites", {
-    method: "POST", token: vars.ADMIN_SECRET,
-    json: { email: a.email, balance_usd: 20, ref: `iso-reuse-${run}` },
-  });
-  assert.equal(reuse.status, 409);
-  assert.equal(reuse.data.error.code, "account_exists");
-  assert.equal(await balanceMicro(a.token), 20_000_000, "a refused reuse grants nothing");
-  assert.equal((await join(firstInvite.data.link)).email, a.email, "a refused reuse does not replace the link");
+  // Issuing the second invite touched nothing of the first account: its
+  // balance is exact and its original link still opens it.
+  assert.equal(await balanceMicro(a.token), 20_000_000);
+  assert.equal((await join(firstInvite.data.link)).user_id, a.user_id, "the first link was not replaced");
 
-  // The same-ref retry is still idempotent and needs no flag.
-  const retry = await inviteFor("iso-a", 20);
+  // No email at all works, and joins with its exact balance.
+  const noEmail = await invite({ balance_usd: 13, ref: `iso-noemail-${run}` });
+  assert.equal(noEmail.status, 200, JSON.stringify(noEmail.data));
+  assert.equal(noEmail.data.account_created, true);
+  assert.equal(noEmail.data.email, null);
+  const c = await join(noEmail.data.link);
+  assert.equal(c.email, null);
+  assert.equal(c.balance_micro, 13_000_000, "join shows the exact grant");
+  assert.deepEqual((await call("/v1/jobs", { token: c.token })).data.jobs, []);
+  assert.equal((await call("/v1/me", { token: c.token })).data.email, null);
+
+  // The same-ref retry is one issuance: same link, no second account, no
+  // second grant. A deliberate new ref is a new account (above).
+  const retry = await invite({ email, balance_usd: 20, ref: `iso-first-${run}` });
   assert.equal(retry.status, 200);
   assert.equal(retry.data.account_created, false);
+  assert.equal(retry.data.replayed, true);
+  assert.equal(retry.data.user_id, a.user_id);
   assert.equal(retry.data.link, firstInvite.data.link);
   assert.equal(retry.data.balance_micro, 20_000_000);
 
-  // With the flag, a top-up on the existing account works on purpose and
-  // reports that no new account was created.
-  const topUp = await call("/v1/admin/invites", {
+  // Granting on an existing account is the separate named top-up action,
+  // addressed by user_id: it lands on exactly that account and reports
+  // that no new account was created. The other same-label account and
+  // its link are untouched.
+  const topUp = await call("/v1/admin/top-ups", {
     method: "POST", token: vars.ADMIN_SECRET,
-    json: { email: a.email, balance_usd: 5, ref: `iso-topup-${run}`, existing_account: true },
+    json: { user_id: a.user_id, balance_usd: 5, ref: `iso-topup-${run}` },
   });
   assert.equal(topUp.status, 200);
   assert.equal(topUp.data.account_created, false);
+  assert.equal(topUp.data.user_id, a.user_id);
   assert.equal(topUp.data.balance_micro, 25_000_000);
+  assert.equal(await balanceMicro(b.token), 20_000_000, "the same-label neighbour is untouched");
+  assert.equal((await join(secondInvite.data.link)).user_id, b.user_id);
+
+  // The old existing_account invite payload is refused with a pointer to
+  // the top-up action, never silently turned into a fresh account.
+  const legacy = await invite({ email, balance_usd: 5, ref: `iso-legacy-${run}`, existing_account: true });
+  assert.equal(legacy.status, 400);
+  assert.match(legacy.data.error.message, /top-ups/);
+  // A top-up for an account that does not exist is a clean 404.
+  const missing = await call("/v1/admin/top-ups", {
+    method: "POST", token: vars.ADMIN_SECRET,
+    json: { user_id: `usr_missing${run}`, balance_usd: 5, ref: `iso-missing-${run}` },
+  });
+  assert.equal(missing.status, 404);
+  assert.equal(missing.data.error.code, "account_not_found");
 });
 
 test("the admin page needs the password and a double click grants once", async () => {
@@ -463,49 +510,66 @@ test("the admin page needs the password and a double click grants once", async (
   assert.equal(await balanceMicro(login.data.token), 7_000_000);
 });
 
-// Regression (PR #122 review): admin.mjs derived the ref from email+day, so
-// running it again the same day replayed the first issuance — a supposedly
-// fresh invite returned the used account's link, balance and history, and
-// --existing either returned the old (possibly leaked) link or conflicted.
-// Each run is now a new issuance with a unique ref; only an explicit --ref
-// retries an issuance.
-test("admin.mjs issues a unique ref per run and retries only with --ref", async () => {
+// admin.mjs: `invite` always creates a new isolated account (the email is
+// an optional label; there is no --existing flag), and granting on an
+// existing account is the separate `topup <user_id>` action. Each run is
+// a new issuance with a unique ref; only an explicit --ref retries one.
+test("admin.mjs invite always creates a new account; topup is its own action", async () => {
   const email = `cli-${run}@example.com`;
   const admin = (...args) => spawnSync(process.execPath,
-    [fileURLToPath(new URL("../admin.mjs", import.meta.url)), "invite", email, ...args],
+    [fileURLToPath(new URL("../admin.mjs", import.meta.url)), ...args],
     { encoding: "utf8", env: { ...process.env, SPYGLASS_API: API, ADMIN_SECRET: vars.ADMIN_SECRET } });
   const linkOf = (out) => out.match(/join#(inv_[a-f0-9]{32})/)?.[1];
+  const userOf = (out) => out.match(/\((usr_\w+)\)/)?.[1] ?? out.match(/for (usr_\w+)\./)?.[1];
   const opens = async (code) => (await call("/v1/auth/invite", {
     method: "POST", json: { invite: code }, headers: { "cf-connecting-ip": `cli${Math.random()}` },
   }));
 
-  const first = admin("20");
+  const first = admin("invite", email, "20");
   assert.equal(first.status, 0, first.stderr);
   assert.match(first.stdout, /NEW account created/);
   const firstCode = linkOf(first.stdout);
-  assert.ok(firstCode);
+  const firstUser = userOf(first.stdout);
+  assert.ok(firstCode && firstUser, first.stdout);
 
-  // Same day, same amount, no flag: refused, and no link is handed back.
-  const again = admin("20");
-  assert.equal(again.status, 1);
-  assert.match(again.stderr, /already has an account/);
-  assert.equal(linkOf(again.stdout), undefined);
+  // Same email again, no flag: another NEW isolated account with exactly
+  // $20 — not a refusal, not a top-up, and the first link keeps working.
+  const again = admin("invite", email, "20");
+  assert.equal(again.status, 0, again.stderr);
+  assert.match(again.stdout, /NEW account created/);
+  assert.match(again.stdout, /Balance: \$20\.00/);
+  const againCode = linkOf(again.stdout);
+  assert.notEqual(againCode, firstCode);
+  assert.notEqual(userOf(again.stdout), firstUser);
   const login = await opens(firstCode);
-  assert.equal(login.status, 200, "the refused rerun does not replace the link");
-  assert.equal(await balanceMicro(login.data.token), 20_000_000, "the refused rerun grants nothing");
+  assert.equal(login.status, 200, "the first account's link was not replaced");
+  assert.equal(login.data.balance_micro, 20_000_000, "the first account kept exactly its grant");
 
-  // --existing the same day really issues a new link, even for the same
-  // amount, and the replaced link stops working.
-  const rotated = admin("0", "--existing");
+  // No email at all: a bare amount invites a label-less account.
+  const bare = admin("invite", "13");
+  assert.equal(bare.status, 0, bare.stderr);
+  assert.match(bare.stdout, /NEW account created/);
+  assert.match(bare.stdout, /Balance: \$13\.00/);
+  assert.equal((await opens(linkOf(bare.stdout))).data.balance_micro, 13_000_000);
+
+  // --existing is gone and says where top-ups live now.
+  const legacy = admin("invite", email, "5", "--existing");
+  assert.equal(legacy.status, 2);
+  assert.match(legacy.stderr, /--existing is gone/);
+  assert.match(legacy.stderr, /topup <user_id>/);
+
+  // The separate topup action grants on exactly that account and replaces
+  // its link; the same-label neighbour is untouched.
+  const rotated = admin("topup", firstUser, "0");
   assert.equal(rotated.status, 0, rotated.stderr);
   assert.match(rotated.stdout, /EXISTING account topped up — not a fresh invite; balance and job history carry over.*Balance: \$20\.00/);
   const rotatedCode = linkOf(rotated.stdout);
   assert.notEqual(rotatedCode, firstCode);
   assert.equal((await opens(firstCode)).status, 401);
   assert.equal((await opens(rotatedCode)).status, 200);
+  assert.equal((await opens(againCode)).status, 200, "the neighbour account is untouched");
 
-  // A different amount the same day tops up instead of conflicting.
-  const topped = admin("5", "--existing");
+  const topped = admin("topup", firstUser, "5");
   assert.equal(topped.status, 0, topped.stderr);
   assert.match(topped.stdout, /Balance: \$25\.00/);
   const toppedCode = linkOf(topped.stdout);
@@ -513,18 +577,19 @@ test("admin.mjs issues a unique ref per run and retries only with --ref", async 
   const ref = topped.stdout.match(/Ref: (\S+)/)[1];
 
   // Retrying that issuance takes the explicit ref and grants nothing twice.
-  const retry = admin("5", "--ref", ref);
+  const retry = admin("topup", firstUser, "5", "--ref", ref);
   assert.equal(retry.status, 0, retry.stderr);
   assert.match(retry.stdout, /Same issuance replayed — nothing granted again/);
   assert.equal(linkOf(retry.stdout), toppedCode);
   assert.match(retry.stdout, /Balance: \$25\.00/);
 });
 
-// The people list is read-only and holds only the 100 most recent
-// accounts, so the account_exists refusal carries its own deliberate
-// top-up form for the email it names: the way out is always on the page,
-// listed or not.
-test("the account_exists notice offers a top-up even outside the 100 most recent", async () => {
+// The people list holds only the 100 most recent accounts, but that no
+// longer gates anything: inviting an old account's email creates a new
+// isolated account beside it (the old account is left exactly as it was),
+// and the top-up script action reaches the old account by user_id whether
+// or not it is listed.
+test("an account outside the 100 most recent is left intact and reachable by user_id", async () => {
   const email = `old-${run}@example.com`;
   const fillers = Array.from({ length: 101 }, (_, i) =>
     `('usr_filler_${run}_${i}', 'filler-${run}-${i}@example.com', ${Math.floor(Date.now() / 1000) + 3600})`).join(",");
@@ -532,99 +597,106 @@ test("the account_exists notice offers a top-up even outside the 100 most recent
   try {
     const post = (path, fields, cookie) => fetch(API + path, { method: "POST", redirect: "manual", headers: { "cf-connecting-ip": `old${run}`, ...(cookie && { cookie }) }, body: new URLSearchParams(fields) });
     const cookie = (await post("/admin", { secret: vars.ADMIN_SECRET })).headers.get("set-cookie").split(";")[0];
-    const refused = await (await post("/admin/approve", { email, balance_usd: "20", nonce: crypto.randomUUID() }, cookie)).text();
-    assert.match(refused, /already has an account, so no new invite was created and nothing was granted/);
-    assert.doesNotMatch(refused, new RegExp(`<article><p>${email}:`), "the account is outside the listed 100");
-    assert.match(refused, new RegExp(`name="email" value="${email}"><input type="hidden" name="existing_account" value="1"`),
-      "the notice itself carries the top-up form");
-    const topUpForm = approveForms(refused).find((f) => f.fields.email === email && f.fields.existing_account === "1");
-    assert.equal(topUpForm.label, "Top up this existing account and replace its link");
-    const topped = await (await post("/admin/approve", { ...topUpForm.fields, balance_usd: "5" }, cookie)).text();
-    assert.match(topped, /EXISTING account topped up — not a fresh invite; balance and job history carry over/);
-    const invite = topped.match(/join#(inv_[a-f0-9]{32})/)[1];
-    const login = await call("/v1/auth/invite", { method: "POST", json: { invite }, headers: { "cf-connecting-ip": `oldjoin${run}` } });
-    assert.equal(await balanceMicro(login.data.token), 5_000_000, "only the intentional top-up was granted");
+    const page = await (await fetch(API + "/admin", { headers: { cookie } })).text();
+    assert.doesNotMatch(page, new RegExp(`<article><p>${email}:`), "the account is outside the listed 100");
+    // Inviting its email creates a NEW account; nothing is refused.
+    const invited = await (await post("/admin/approve", { email, balance_usd: "20", nonce: crypto.randomUUID() }, cookie)).text();
+    assert.match(invited, /NEW account created/);
+    assert.match(invited, /\$20\.00 balance/);
+    const newCode = invited.match(/join#(inv_[a-f0-9]{32})/)[1];
+    const joined = await call("/v1/auth/invite", { method: "POST", json: { invite: newCode }, headers: { "cf-connecting-ip": `oldjoin${run}` } });
+    assert.equal(joined.data.balance_micro, 20_000_000, "the new account holds exactly its grant");
+    assert.notEqual(joined.data.user_id, `usr_old_${run}`);
+    // The old account itself is untouched: still no grant, no link.
+    assert.deepEqual(sqlQuery(`SELECT invite_hash FROM users WHERE id = 'usr_old_${run}'`), [{ invite_hash: null }]);
+    assert.deepEqual(sqlQuery(`SELECT COUNT(*) AS n FROM ledger WHERE user_id = 'usr_old_${run}'`), [{ n: 0 }]);
+    // The separate top-up action reaches it by user_id, listed or not.
+    const topped = await call("/v1/admin/top-ups", {
+      method: "POST", token: vars.ADMIN_SECRET,
+      json: { user_id: `usr_old_${run}`, balance_usd: 5, ref: `old-topup-${run}` },
+    });
+    assert.equal(topped.status, 200);
+    assert.equal(topped.data.balance_micro, 5_000_000, "only the intentional top-up was granted");
   } finally {
-    sql(`DELETE FROM ledger WHERE ref LIKE 'beta-${email}-%'`);
+    sql(`DELETE FROM ledger WHERE ref LIKE 'beta-${email}-%' OR ref = 'old-topup-${run}'`);
     sql(`DELETE FROM users WHERE email = '${email}' OR email LIKE 'filler-${run}-%'`);
   }
 });
 
-// Regression (2026-12-16 incident): the /admin page rendered a twin
-// "Add balance and new link" form for every person next to "Create link",
-// so a top-up on an existing account could be issued by someone who meant
-// a fresh invite, and the result only said "(existing account)" in
-// parentheses. There is now exactly one issuance form, the people list is
-// read-only, granting on an existing account takes the refusal's own
-// explicitly named top-up form, and the outcome is the headline. Each
-// rendered form still carries its own nonce as its ref (PR #122): only
-// resubmitting that same form replays an issuance, and the refusal still
-// carries the typed amount, so resending a link for $0 cannot quietly
-// become a $20 grant.
-test("one invite form, a read-only list, and top-up only through the refusal", async () => {
+// Regression (2026-12-16 incident, then the Maribor test): the /admin
+// page once rendered a twin "Add balance and new link" form for every
+// person next to "Create link", so a top-up could be issued by someone
+// who meant a fresh invite; the refusal-and-top-up-form fix after that
+// still made a fresh invite depend on inventing a never-used email.
+// Now there is exactly one form and it only ever creates a new isolated
+// account — the email is an optional label — the people list is
+// read-only, and granting on an existing account exists only as the
+// separate script action, far from this page. Each rendered form still
+// carries its own nonce as its ref: resubmitting that same form replays
+// the one issuance (no second account, no second grant), while a newly
+// rendered form is a deliberate new issuance and a new account.
+test("one invite form, a read-only list, and every submit a new isolated account", async () => {
   const email = `forms-${run}@example.com`, ip = `forms${run}`;
   const cookie = await adminCookie(ip);
   const page = () => fetch(API + "/admin", { headers: { cookie } }).then((r) => r.text());
   const opens = async (code) => (await call("/v1/auth/invite", {
     method: "POST", json: { invite: code }, headers: { "cf-connecting-ip": `forms${Math.random()}` },
   }));
-  const balanceOf = async (code) => balanceMicro((await opens(code)).data.token);
+  const balanceOf = async (code) => (await opens(code)).data.balance_micro;
 
-  // The account exists with $20 and an active link.
+  // An account already exists with $20 and an active link.
   const seed = await call("/v1/admin/invites", { method: "POST", token: vars.ADMIN_SECRET, json: { email, balance_usd: 20, ref: `forms-seed-${run}` } });
   const activeCode = seed.data.link.split("#")[1];
 
-  // Exactly one issuance form on the page, and no existing_account field
-  // anywhere on it: the list names the account but offers no form for it.
+  // Exactly one issuance form on the page, no top-up form anywhere, the
+  // email field optional, and the account listed read-only with its
+  // user_id for the separate top-up script action.
   const renderedPage = await page();
   const rendered = approveForms(renderedPage);
   assert.equal(rendered.length, 1, "exactly one issuance form");
   assert.equal(rendered[0].label, "Create invite");
   assert.ok(rendered[0].fields.nonce, "the form carries its own nonce");
-  assert.doesNotMatch(renderedPage, /existing_account/, "no top-up form hides in the list");
+  assert.doesNotMatch(renderedPage, /existing_account|Top up this/, "no top-up form hides on the page");
+  assert.doesNotMatch(renderedPage, /name="email"[^>]*required/, "the email label is optional");
+  assert.match(renderedPage, /new isolated account/, "the page says what an invite does");
   assert.match(renderedPage, new RegExp(`<article><p>${email}:`), "the account is listed read-only");
+  assert.match(renderedPage, new RegExp(seed.data.user_id), "the list shows the user_id a top-up addresses");
 
-  // Create invite for the existing email: refused, nothing granted, the
-  // active link untouched, and the refusal says this is not a fresh invite.
-  const refused = await (await adminPost({ ...rendered[0].fields, email, balance_usd: "9" }, cookie, ip)).text();
-  assert.match(refused, /Not a fresh invite — nothing granted/);
-  assert.match(refused, /already has an account, so no new invite was created and nothing was granted/);
-  assert.doesNotMatch(refused, /join#inv_/, "the refused invite returns no active link");
-  assert.equal(await balanceOf(activeCode), 20_000_000, "the refused invite grants nothing");
-  assert.equal((await opens(activeCode)).status, 200, "the refused invite does not replace the link");
+  // Create invite for the existing email: a NEW isolated account with
+  // exactly the typed $9. The existing account's balance and link are
+  // untouched — no refusal, no top-up, no replaced link.
+  const invited = await (await adminPost({ ...rendered[0].fields, email, balance_usd: "9" }, cookie, ip)).text();
+  assert.match(invited, /NEW account created/);
+  assert.match(invited, /\$9\.00 balance/, "the new account holds exactly its grant");
+  const invitedCode = invited.match(/join#(inv_[a-f0-9]{32})/)[1];
+  assert.notEqual(invitedCode, activeCode);
+  assert.equal(await balanceOf(invitedCode), 9_000_000);
+  assert.equal(await balanceOf(activeCode), 20_000_000, "the existing account grants nothing and loses nothing");
+  assert.equal((await opens(activeCode)).status, 200, "the existing link was not replaced");
 
-  // The refusal's deliberate top-up carries the typed $9 and is named for
-  // exactly what it does; submitting it grants and replaces the link.
-  const topUp = approveForms(refused).find((f) => f.fields.existing_account === "1");
-  assert.equal(topUp.label, "Top up this existing account and replace its link");
-  assert.equal(topUp.fields.email, email);
-  assert.equal(topUp.fields.balance_usd, "9", "the refusal carries the typed amount");
-  const topped = await (await adminPost(topUp.fields, cookie, ip)).text();
-  assert.match(topped, /EXISTING account topped up — not a fresh invite; balance and job history carry over/);
-  assert.match(topped, /https:\/\/api\.spyglass\.run\/join#inv_[a-f0-9]{32}/, "the replacement link is canonical");
-  const toppedCode = topped.match(/join#(inv_[a-f0-9]{32})/)[1];
-  assert.notEqual(toppedCode, activeCode);
-  assert.equal(await balanceOf(toppedCode), 29_000_000, "only the deliberate top-up was granted");
-  assert.equal((await opens(activeCode)).status, 401, "the top-up replaced the link");
-
-  // Resubmitting that same top-up form replays the one issuance: same
-  // link, no second grant, and the headline says so.
-  const replay = await (await adminPost(topUp.fields, cookie, ip)).text();
+  // Resubmitting that same form (double click) replays the one issuance:
+  // same link, no second account, no second grant.
+  const replay = await (await adminPost({ ...rendered[0].fields, email, balance_usd: "9" }, cookie, ip)).text();
   assert.match(replay, /Same issuance replayed — nothing granted again/);
-  assert.equal(replay.match(/join#(inv_[a-f0-9]{32})/)[1], toppedCode);
-  assert.equal(await balanceOf(toppedCode), 29_000_000);
+  assert.equal(replay.match(/join#(inv_[a-f0-9]{32})/)[1], invitedCode);
+  assert.equal(await balanceOf(invitedCode), 9_000_000);
 
-  // Typing $0 to resend the link: the refusal's offered form carries $0,
-  // and submitting it as rendered grants nothing.
+  // A newly rendered form is a deliberate new issuance: another new
+  // account, even with the same email and amount.
   const freshCreate = approveForms(await page()).find((f) => f.label === "Create invite");
-  const refusedZero = await (await adminPost({ ...freshCreate.fields, email, balance_usd: "0" }, cookie, ip)).text();
-  const offered = approveForms(refusedZero).find((f) => f.fields.email === email && f.fields.existing_account === "1");
-  assert.equal(offered.fields.balance_usd, "0", "the refusal carries the typed amount, not $20");
-  const resent = await (await adminPost(offered.fields, cookie, ip)).text();
-  const resentCode = resent.match(/join#(inv_[a-f0-9]{32})/)[1];
-  assert.notEqual(resentCode, toppedCode);
-  assert.equal(await balanceOf(resentCode), 29_000_000, "resending the link for $0 grants nothing");
-  assert.equal((await opens(toppedCode)).status, 401, "the resent link replaces the old one");
+  const second = await (await adminPost({ ...freshCreate.fields, email, balance_usd: "9" }, cookie, ip)).text();
+  assert.match(second, /NEW account created/);
+  const secondCode = second.match(/join#(inv_[a-f0-9]{32})/)[1];
+  assert.notEqual(secondCode, invitedCode);
+  assert.equal(await balanceOf(secondCode), 9_000_000);
+
+  // No email at all: the form still creates an account with its exact
+  // balance, and the result shows the link to send.
+  const bareCreate = approveForms(await page()).find((f) => f.label === "Create invite");
+  const bare = await (await adminPost({ ...bareCreate.fields, email: "", balance_usd: "4" }, cookie, ip)).text();
+  assert.match(bare, /NEW account created/);
+  assert.match(bare, /no email label/);
+  assert.equal(await balanceOf(bare.match(/join#(inv_[a-f0-9]{32})/)[1]), 4_000_000);
 
   // A form without a nonce (rendered before this page version) grants
   // nothing instead of getting an invented ref.
@@ -1000,6 +1072,7 @@ const sqlQuery = (command) => {
   return JSON.parse(run.stdout)[0].results;
 };
 const issue = (email, ref, balance_usd, extra = {}) => call("/v1/admin/invites", { method: "POST", token: vars.ADMIN_SECRET, json: { email, balance_usd, ref, ...extra } });
+const topUp = (user_id, ref, balance_usd) => call("/v1/admin/top-ups", { method: "POST", token: vars.ADMIN_SECRET, json: { user_id, balance_usd, ref } });
 const opens = async (link) => (await call("/v1/auth/invite", { method: "POST", json: { invite: link.split("#")[1] }, headers: { "cf-connecting-ip": `open${Math.random()}` } })).status;
 
 test("retention removes terminal job metadata even after a prolonged cron outage", async () => {
@@ -1075,27 +1148,25 @@ test("queue timeouts are per kind: discover 30 minutes, annotate 75", async () =
   assert.equal((await view(strandedAnnotate.id)).state, "queued");
 });
 
-test("a failed activation keeps neither the grant nor the link, and the same ref then works", async () => {
+test("a failed top-up keeps neither the grant nor the link, and the same ref then works", async () => {
   const email = `atomic-${run}@example.com`, ref = `atomic-b-${run}`;
   const first = (await issue(email, `atomic-a-${run}`, 5)).data;
   sql(`CREATE TRIGGER fail_invite BEFORE UPDATE ON users WHEN NEW.invite_ref = '${ref}' BEGIN SELECT RAISE(ABORT, 'boom'); END`);
   try {
-    assert.equal((await issue(email, ref, 10, { existing_account: true })).status, 500);
+    assert.equal((await topUp(first.user_id, ref, 10)).status, 500);
   } finally {
     sql("DROP TRIGGER fail_invite");
   }
   assert.equal(await opens(first.link), 200);
-  const retry = await issue(email, ref, 10, { existing_account: true });
+  const retry = await topUp(first.user_id, ref, 10);
   assert.equal(retry.status, 200);
   assert.equal(retry.data.balance_usd, 15);
   assert.equal(await opens(retry.data.link), 200);
 });
 
-// Regression (PR #122 review): a double click's second request could see
-// the account before the grant landed and refuse with account_exists —
-// "nothing was granted" — while the first request granted, inviting a
-// second grant through Add balance. The same ref is one issuance however
-// the requests interleave: both succeed with the same link, one grant.
+// A double click is one issuance however the requests interleave: both
+// succeed with the same link and the same account, one grant — never two
+// accounts and never a second grant.
 test("concurrent invites with the same ref grant once and both return the link", async () => {
   const email = `double-${run}@example.com`, ref = `double-${run}`;
   const [a, b] = await Promise.all([issue(email, ref, 20), issue(email, ref, 20)]);
@@ -1108,26 +1179,26 @@ test("concurrent invites with the same ref grant once and both return the link",
   assert.equal(await opens(a.data.link), 200);
 });
 
-test("concurrent fresh invites with different refs create one account and refuse the other", async () => {
+test("concurrent invites with different refs and the same email create two isolated accounts", async () => {
   const email = `racefresh-${run}@example.com`;
   const results = await Promise.all([issue(email, `race-a-${run}`, 20), issue(email, `race-b-${run}`, 20)]);
-  assert.deepEqual(results.map((r) => r.status).sort(), [200, 409]);
-  const refused = results.find((r) => r.status === 409);
-  assert.equal(refused.data.error.code, "account_exists");
-  const winner = results.find((r) => r.status === 200);
-  assert.equal(winner.data.account_created, true);
-  assert.equal(winner.data.balance_micro, 20_000_000, "the refused call grants nothing on top");
-  assert.equal(await opens(winner.data.link), 200);
+  assert.deepEqual(results.map((r) => r.status), [200, 200], "neither issuance is refused for reusing the label");
+  assert.deepEqual(results.map((r) => r.data.account_created), [true, true]);
+  assert.notEqual(results[0].data.user_id, results[1].data.user_id);
+  assert.notEqual(results[0].data.link, results[1].data.link);
+  for (const result of results) {
+    assert.equal(result.data.balance_micro, 20_000_000, "each account holds exactly its own grant");
+    assert.equal(await opens(result.data.link), 200);
+  }
 });
 
 // Regression (PR #122 review): the user row was inserted before the batch,
-// so a batch failure locked the email behind an account with no balance and
-// no link, and every retry said "already has an account". The account is
-// created inside the batch: a failure leaves no trace and the same ref then
-// creates the account for real.
+// so a batch failure left an account with no balance and no link behind.
+// The account is created inside the batch: a failure leaves no trace and
+// the same ref then creates the account for real.
 test("a failed first invite leaves no account behind and the same ref then works", async () => {
   for (const [name, trigger] of [
-    ["link", (ref) => `CREATE TRIGGER fail_fresh BEFORE UPDATE ON users WHEN NEW.invite_ref = '${ref}' BEGIN SELECT RAISE(ABORT, 'boom'); END`],
+    ["link", (ref) => `CREATE TRIGGER fail_fresh BEFORE INSERT ON users WHEN NEW.invite_ref = '${ref}' BEGIN SELECT RAISE(ABORT, 'boom'); END`],
     ["grant", (ref) => `CREATE TRIGGER fail_fresh BEFORE INSERT ON ledger WHEN NEW.ref = '${ref}' BEGIN SELECT RAISE(ABORT, 'boom'); END`],
   ]) {
     const email = `fresh-${name}-${run}@example.com`, ref = `fresh-${name}-${run}`;
@@ -1137,7 +1208,7 @@ test("a failed first invite leaves no account behind and the same ref then works
     } finally {
       sql("DROP TRIGGER fail_fresh");
     }
-    assert.deepEqual(sqlQuery(`SELECT id FROM users WHERE email = '${email}'`), [],
+    assert.deepEqual(sqlQuery(`SELECT id FROM users WHERE invite_ref = '${ref}'`), [],
       `a ${name} failure must not leave an orphan account`);
     const retry = await issue(email, ref, 20);
     assert.equal(retry.status, 200, JSON.stringify(retry.data));
@@ -1150,14 +1221,48 @@ test("a failed first invite leaves no account behind and the same ref then works
 test("a link that cannot be rebuilt is reported, not replaced or called revoked", async () => {
   for (const [kind, column, code] of [["rotated", "", "invite_unreproducible"], ["legacy", ", invite_ref = NULL", "invite_legacy"]]) {
     const email = `${kind}-${run}@example.com`, ref = `${kind}-${run}`;
-    await issue(email, ref, 4);
-    sql(`UPDATE users SET invite_hash = 'issued-elsewhere'${column} WHERE email = '${email}'`);
+    const issued = (await issue(email, ref, 4)).data;
+    sql(`UPDATE users SET invite_hash = 'issued-elsewhere'${column} WHERE id = '${issued.user_id}'`);
     const retry = await issue(email, ref, 4);
     assert.equal(retry.status, 409);
     assert.equal(retry.data.error.code, code);
-    const replacement = await issue(email, `${ref}-new`, 0, { existing_account: true });
+    assert.match(retry.data.error.message, /topup/);
+    const replacement = await topUp(issued.user_id, `${ref}-new`, 0);
     assert.equal(replacement.data.balance_usd, 4);
     assert.equal(await opens(replacement.data.link), 200);
+  }
+});
+
+// Issuances from before the email became a label derived their link from
+// "email\nref" and stored only its hash. After the upgrade, retrying one
+// must still reproduce that exact link (links already sent keep working),
+// and a top-up must still be able to replace it.
+test("a pre-upgrade issuance still replays its original link", async () => {
+  const { createHash, createHmac } = await import("node:crypto");
+  const email = `preupgrade-${run}@example.com`, ref = `preupgrade-${run}`, userId = `usr_preupgrade${run}`;
+  const legacyCode = "inv_" + createHmac("sha256", vars.ADMIN_SECRET).update(`${email}\n${ref}`).digest("hex").slice(0, 32);
+  const legacyHash = createHash("sha256").update(legacyCode).digest("hex");
+  sql(`INSERT INTO users (id, email, invite_hash, invite_ref, created_at) VALUES ('${userId}', '${email}', '${legacyHash}', '${ref}', 1)`);
+  sql(`INSERT INTO ledger (user_id, kind, amount, ref, at, unit) VALUES ('${userId}', 'adjustment', 7000000, '${ref}', 1, 'micro_usd')`);
+  try {
+    const retry = await issue(email, ref, 7);
+    assert.equal(retry.status, 200, JSON.stringify(retry.data));
+    assert.equal(retry.data.replayed, true);
+    assert.equal(retry.data.account_created, false);
+    assert.equal(retry.data.user_id, userId, "the retry lands on the original account, no new one");
+    assert.equal(retry.data.link.split("#")[1], legacyCode, "the original link is reproduced");
+    assert.equal(retry.data.balance_micro, 7_000_000, "nothing granted twice");
+    assert.equal(await opens(retry.data.link), 200);
+    // And a deliberate new invite with the same label is a new account
+    // beside the pre-upgrade one, which keeps its balance and link.
+    const fresh = await issue(email, `${ref}-fresh`, 20);
+    assert.equal(fresh.data.account_created, true);
+    assert.notEqual(fresh.data.user_id, userId);
+    assert.equal(fresh.data.balance_micro, 20_000_000);
+    assert.equal(await opens(retry.data.link), 200, "the pre-upgrade link still works");
+  } finally {
+    sql(`DELETE FROM ledger WHERE ref IN ('${ref}', '${ref}-fresh')`);
+    sql(`DELETE FROM users WHERE email = '${email}'`);
   }
 });
 
@@ -1170,12 +1275,12 @@ test("a link that cannot be rebuilt is reported, not replaced or called revoked"
 // after the replacement still gets invite_revoked.
 test("a grant whose link is replaced mid-call reports the grant, not a failure", async () => {
   const email = `midswap-${run}@example.com`, ref = `midswap-${run}`;
-  await issue(email, `midswap-seed-${run}`, 5);
+  const seed = (await issue(email, `midswap-seed-${run}`, 5)).data;
   sql(`CREATE TRIGGER swap_link AFTER INSERT ON ledger WHEN NEW.ref = '${ref}'
     BEGIN UPDATE users SET invite_hash = 'replaced-mid-call', invite_ref = 'newer-issuance' WHERE id = NEW.user_id; END`);
   let granted;
   try {
-    granted = await issue(email, ref, 10, { existing_account: true });
+    granted = await topUp(seed.user_id, ref, 10);
   } finally {
     sql("DROP TRIGGER swap_link");
   }
@@ -1185,22 +1290,22 @@ test("a grant whose link is replaced mid-call reports the grant, not a failure",
   assert.equal(granted.data.emailed, false);
   assert.match(granted.data.message, /replaced this link while granting/);
   assert.equal(await opens(granted.data.link), 401, "the replaced link really is dead");
-  const retry = await issue(email, ref, 10, { existing_account: true });
+  const retry = await topUp(seed.user_id, ref, 10);
   assert.equal(retry.status, 409);
   assert.equal(retry.data.error.code, "invite_revoked", "a retry after the replacement still refuses");
-  const replacement = await issue(email, `${ref}-new`, 0, { existing_account: true });
+  const replacement = await topUp(seed.user_id, `${ref}-new`, 0);
   assert.equal(replacement.data.balance_usd, 15, "no second grant was needed to fix the link");
   assert.equal(await opens(replacement.data.link), 200);
 
   // admin.mjs surfaces the same truth instead of a dead link to send.
   const cliEmail = `midswap-cli-${run}@example.com`;
-  await issue(cliEmail, `midswap-cli-seed-${run}`, 5);
-  sql(`CREATE TRIGGER swap_link_cli AFTER INSERT ON ledger WHEN NEW.ref LIKE 'beta-${cliEmail}-%'
+  const cliSeed = (await issue(cliEmail, `midswap-cli-seed-${run}`, 5)).data;
+  sql(`CREATE TRIGGER swap_link_cli AFTER INSERT ON ledger WHEN NEW.ref LIKE 'topup-${cliSeed.user_id}-%'
     BEGIN UPDATE users SET invite_hash = 'replaced-mid-call', invite_ref = 'newer-issuance' WHERE id = NEW.user_id; END`);
   let runCli;
   try {
     runCli = spawnSync(process.execPath,
-      [fileURLToPath(new URL("../admin.mjs", import.meta.url)), "invite", cliEmail, "10", "--existing"],
+      [fileURLToPath(new URL("../admin.mjs", import.meta.url)), "topup", cliSeed.user_id, "10"],
       { encoding: "utf8", env: { ...process.env, SPYGLASS_API: API, ADMIN_SECRET: vars.ADMIN_SECRET } });
   } finally {
     sql("DROP TRIGGER swap_link_cli");
