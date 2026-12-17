@@ -41,6 +41,7 @@ before selling.
 
 ## Known limits
 
+- Output tree depth is a contract with the API: delivered paths are root files plus one directory level (`images/`, `labels/`), because the API's `safePath` accepts at most one `/` and no dot-prefixed segment. Nesting deeper (e.g. per-split `train/val` folders) fails delivery with `400 bad_path` after inference; `tests/test_output_contract.py` pins the layout for every format.
 - Instances are annotated per frame; no tracking.
 - YOLO segmentation joins disconnected parts of each instance into one polygon with narrow seams (lossy: seam pixels added, holes filled, sub-polygon parts dropped; magnitude in the `polygon_conversion` block of report.json and manifest.json). COCO RLE is lossless.
 - `--dedup` is a plain grey-level difference. It can drop a frame where only something small changed.

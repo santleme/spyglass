@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const PART = 50 * 1024 ** 2; // must match the API's part size
-let server, api, dir, bigFile;
+let server, api, dir, bigFile, smallFile;
 let events, partsSeen, completeBody, failMode;
 
 before(async () => {
@@ -29,6 +29,16 @@ before(async () => {
   await handle.write(Buffer.from([0x22]), 0, 1, PART);
   await handle.write(Buffer.from([0x33]), 0, 1, 2 * PART + 122);
   await handle.close();
+  // 2 MiB + 123 bytes: under the CLI's 50 MiB fallback, so only an API
+  // that shrank its part size (use_parts, then part_size 1 MiB) sends it
+  // in parts. Markers at each 1 MiB boundary prove the ranges followed
+  // the API's part_size, not the hardcoded fallback.
+  smallFile = join(dir, "small.mp4");
+  const small = await open(smallFile, "w");
+  await small.write(Buffer.from([0x44]), 0, 1, 0);
+  await small.write(Buffer.from([0x55]), 0, 1, 1024 ** 2);
+  await small.write(Buffer.from([0x66]), 0, 1, 2 * 1024 ** 2 + 122);
+  await small.close();
 
   server = createServer((req, res) => {
     const json = (body, status = 200) =>
@@ -54,7 +64,8 @@ before(async () => {
           reserved_usd: 0.1, used_micro: null, used_usd: null, error: null,
           report: null, config: body }, 201);
       }
-      if (url.pathname === "/v1/jobs/job_1/files/big.mp4") {
+      if (url.pathname === "/v1/jobs/job_1/files/big.mp4" || url.pathname === "/v1/jobs/job_1/files/small.mp4") {
+        const small = url.pathname.endsWith("small.mp4");
         if (req.method === "PUT" && !url.searchParams.has("part")) {
           // Mirror the Worker: a file declared multi-part sent whole is refused.
           events.push("whole-put");
@@ -62,12 +73,15 @@ before(async () => {
         }
         if (req.method === "POST" && !url.searchParams.has("upload_id")) {
           events.push("start-multipart");
+          if (small && failMode === "bad-part-size")
+            return json({ upload_id: "up_1", part_size: "banana", parts: 3 });
+          if (small) return json({ upload_id: "up_1", part_size: 1024 ** 2, parts: 3 });
           return json({ upload_id: "up_1", parts: 3 });
         }
         if (req.method === "PUT") {
           const part = Number(url.searchParams.get("part"));
           const declared = Number(req.headers["content-length"]);
-          const expected = part < 3 ? PART : 123;
+          const expected = part < 3 ? (small ? 1024 ** 2 : PART) : 123;
           if (declared !== expected || bytes !== expected)
             return json({ error: { code: "size_mismatch", message: "Unexpected part number or size." } }, 400);
           partsSeen.push({ part, bytes, first, last });
@@ -153,6 +167,35 @@ test("a refused part stops the job: no complete, no start", async () => {
     "--frames", "10", "--max-cost", "0.10", "--output", output]);
   assert.notEqual(result.code, 0, result.stdout);
   assert.match(result.stdout + result.stderr, /size_mismatch|Unexpected part/);
+  assert.ok(!events.includes("complete"), events.join(","));
+  assert.ok(!events.includes("start-job"), events.join(","));
+});
+
+test("an API with a smaller part size: use_parts, then ranges follow its part_size", async () => {
+  events = []; partsSeen = []; completeBody = null; failMode = null;
+  const result = await run(["annotate", smallFile, "--objects", "car",
+    "--frames", "10", "--max-cost", "0.10", "--output", join(dir, "dataset-small")]);
+  assert.equal(result.code, 0, result.stdout + result.stderr);
+  // Whole PUT refused with use_parts, multipart started, parts at 1 MiB.
+  assert.ok(events.indexOf("create") < events.indexOf("whole-put")
+    && events.indexOf("whole-put") < events.indexOf("start-multipart"), events.join(","));
+  assert.deepEqual(partsSeen.sort((a, b) => a.part - b.part), [
+    { part: 1, bytes: 1024 ** 2, first: 0x44, last: 0 },
+    { part: 2, bytes: 1024 ** 2, first: 0x55, last: 0 },
+    { part: 3, bytes: 123, first: 0, last: 0x66 },
+  ]);
+  assert.deepEqual(completeBody.parts, [
+    { part: 1, etag: "etag-1" }, { part: 2, etag: "etag-2" }, { part: 3, etag: "etag-3" },
+  ]);
+});
+
+test("an inconsistent multipart plan is refused before any part is sent", async () => {
+  events = []; partsSeen = []; completeBody = null; failMode = "bad-part-size";
+  const result = await run(["annotate", smallFile, "--objects", "car",
+    "--frames", "10", "--max-cost", "0.10", "--output", join(dir, "dataset-bad-plan")]);
+  assert.notEqual(result.code, 0, result.stdout);
+  assert.match(result.stdout + result.stderr, /inconsistent multipart plan/);
+  assert.deepEqual(partsSeen, []);
   assert.ok(!events.includes("complete"), events.join(","));
   assert.ok(!events.includes("start-job"), events.join(","));
 });
