@@ -2554,9 +2554,9 @@ test("invites: a new email is a new account with exactly the grant; an existing 
   assert.equal(other.data.email, email);
 });
 
-test("invites: a link is a reusable credential until replaced (documents today's behaviour)", async () => {
-  // Finding F-INVITE-REUSE: /v1/auth/invite mints a fresh token on every call,
-  // with no use counter or expiry. Change this test together with any fix.
+test("invites: redeeming the same link twice mints two working sessions (characterisation)", async () => {
+  // Pins current redemption behaviour. Change this test together with any
+  // change to invite semantics.
   const email = `multi-${run}@example.com`;
   const { data } = await call("/v1/admin/invites", { method: "POST", token: vars.ADMIN_SECRET, json: { email, balance_usd: 1, ref: `multi-${run}` } });
   const invite = data.link.split("#")[1];

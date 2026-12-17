@@ -7,7 +7,8 @@
 // With --truth (a human-made list of the classes the dataset SHOULD have),
 // prints precision/recall@k per ranking. Without it, only shows the picks and
 // their overlap: that is a comparison, not a quality measurement.
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 
 const MAX_K = 10;
 
@@ -15,11 +16,14 @@ const MAX_K = 10;
 // carry no warnings; without recomputing them, warnings_first silently
 // degenerates to the frequency ranking and the comparison lies. Keep the
 // two copies in step (the test beside this file pins the behaviour).
-const META_TERMS = ["bounding box", "background", "foreground", "image", "scene", "picture",
+// Exported so the test beside this file can pin them against api/src/index.ts:
+// if the API lists change and this mirror does not, CI goes red instead of the
+// replay silently lying.
+export const META_TERMS = ["bounding box", "background", "foreground", "image", "scene", "picture",
   "photo", "frame", "view", "sky", "ground", "wall", "floor", "surface", "area", "region"];
-const PART_TERMS = ["windshield", "wheel", "tire", "hand", "head", "leg", "arm", "foot",
+export const PART_TERMS = ["windshield", "wheel", "tire", "hand", "head", "leg", "arm", "foot",
   "finger", "mirror", "handle", "roof"];
-const CONTAINED_QUALIFIERS = ["computer", "paper", "office"];
+export const CONTAINED_QUALIFIERS = ["computer", "paper", "office"];
 const hasTerm = (name, terms) =>
   terms.some((term) => new RegExp(`(^|[^a-z])${term.replace(" ", "\\s+")}([^a-z]|$)`).test(name));
 
@@ -38,19 +42,46 @@ export function candidateWarnings(name, verified, allNames) {
   return warnings;
 }
 
-export function load(raw) {
-  const list = (Array.isArray(raw?.candidates) && raw.candidates.length ? raw.candidates
-    : Array.isArray(raw?.concepts) ? raw.concepts : []);
+// Sanitisation mirrors candidates() in api/src/index.ts: non-string names are
+// dropped, categories keep only finite numbers. Two replay-only guards on top:
+// frames_seen is clamped at 0 (a negative count is corrupt input, and log1p of
+// it used to crash `diverse` after partial output), and duplicate names
+// (case-insensitive) collapse to the entry with the most frames_seen, so a
+// repeated name cannot inflate precision/recall past 1.
+function sanitise(list) {
   const names = list.map((c) => String(c?.name ?? "").toLowerCase());
-  return list.filter((c) => c?.name).map((c) => {
+  const byName = new Map();
+  for (const c of list) {
+    if (typeof c?.name !== "string" || !c.name) continue;
     const verified = c.verified === true ? true : c.verified === false ? false : null;
-    return {
-      name: String(c.name), frames_seen: Number.isInteger(c.frames_seen) ? c.frames_seen : 0,
+    const categories = {};
+    if (c.categories && typeof c.categories === "object" && !Array.isArray(c.categories))
+      for (const [group, count] of Object.entries(c.categories))
+        if (typeof count === "number" && Number.isFinite(count)) categories[group] = count;
+    const entry = {
+      name: c.name,
+      frames_seen: Number.isInteger(c.frames_seen) ? Math.max(0, c.frames_seen) : 0,
       verified,
-      categories: c.categories && typeof c.categories === "object" && !Array.isArray(c.categories) ? c.categories : {},
-      warnings: Array.isArray(c.warnings) ? c.warnings : candidateWarnings(String(c.name), verified, names),
+      categories,
+      warnings: Array.isArray(c.warnings) ? c.warnings.filter((w) => typeof w === "string")
+        : candidateWarnings(c.name, verified, names),
     };
-  });
+    const key = c.name.toLowerCase();
+    if (!byName.has(key) || entry.frames_seen > byName.get(key).frames_seen) byName.set(key, entry);
+  }
+  return [...byName.values()];
+}
+
+export function load(raw) {
+  // candidates[] wins when it yields anything usable; a candidates[] that
+  // sanitises to empty falls back to concepts[] instead of reporting zero.
+  const fromCandidates = Array.isArray(raw?.candidates) ? sanitise(raw.candidates) : [];
+  const list = fromCandidates.length ? fromCandidates
+    : Array.isArray(raw?.concepts) ? sanitise(raw.concepts) : [];
+  if (!list.length)
+    throw new Error("no usable candidates: expected { candidates: [{ name, frames_seen, ... }] } " +
+      "(API discovery view) or { concepts: [{ name, frames_seen, ... }] } (raw report)");
+  return list;
 }
 
 export function parseArgs(argv) {
@@ -80,7 +111,8 @@ export function parseArgs(argv) {
   return { file, k, truth };
 }
 
-const catTotal = (c) => Object.values(c.categories).reduce((a, b) => a + (Number(b) || 0), 0);
+const catTotal = (c) => Object.values(c.categories)
+  .reduce((a, b) => a + (typeof b === "number" && Number.isFinite(b) ? b : 0), 0);
 const headNoun = (name) => name.toLowerCase().split(/\s+/).at(-1);
 const alive = (list) => list.filter((c) => c.verified !== false);
 
@@ -100,8 +132,8 @@ export const warningsFirst = (list) => alive(list).sort((a, b) => a.warnings.len
 // The head-noun penalty is a selection heuristic only: it never merges or
 // renames classes, and subtype classes stay distinct in the output.
 export function diverse(list, { lambda = 0.35, warnPenalty = 0.3 } = {}) {
-  const pool = alive(list); const maxSeen = Math.max(1, ...pool.map((c) => c.frames_seen));
-  const base = (c) => Math.log1p(c.frames_seen) / Math.log1p(maxSeen) + (c.verified ? 0.1 : 0) - warnPenalty * Math.min(c.warnings.length, 2);
+  const pool = alive(list); const maxSeen = Math.max(1, ...pool.map((c) => Math.max(0, c.frames_seen)));
+  const base = (c) => Math.log1p(Math.max(0, c.frames_seen)) / Math.log1p(maxSeen) + (c.verified ? 0.1 : 0) - warnPenalty * Math.min(c.warnings.length, 2);
   const picked = [];
   while (picked.length < MAX_K && pool.length) {
     let best = null, bestScore = -Infinity;
@@ -111,6 +143,7 @@ export function diverse(list, { lambda = 0.35, warnPenalty = 0.3 } = {}) {
       const s = base(c) - lambda * (sameHead ? 1 : 0) - lambda * 0.5 * (sameCat ? 1 : 0);
       if (s > bestScore || (s === bestScore && c.name < best.name)) { best = c; bestScore = s; }
     }
+    if (!best) break;
     picked.push(best); pool.splice(pool.indexOf(best), 1);
   }
   return picked;
@@ -118,21 +151,25 @@ export function diverse(list, { lambda = 0.35, warnPenalty = 0.3 } = {}) {
 
 export const RANKINGS = { current, warnings_first: warningsFirst, diverse_hypothesis: diverse };
 
-if (import.meta.url === `file://${process.argv[1]}`) {
-  let parsed;
+// realpath + pathToFileURL: a plain `file://${argv[1]}` comparison silently
+// never matches through a symlink or a path with spaces, exiting 0 with no
+// output — the tool lying by omission at its front door.
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+  let parsed, list;
   try {
     parsed = parseArgs(process.argv.slice(2));
+    list = load(JSON.parse(readFileSync(parsed.file, "utf8")));
   } catch (error) {
     console.error(error.message);
     process.exit(2);
   }
-  const { file, k, truth } = parsed;
-  const list = load(JSON.parse(readFileSync(file, "utf8")));
+  const { k, truth } = parsed;
   console.log(`${list.length} candidates, ${list.filter((c) => c.verified === false).length} verified-absent, k=${k}`);
   const out = Object.fromEntries(Object.entries(RANKINGS).map(([n, f]) => [n, f(list).slice(0, k).map((c) => c.name)]));
   for (const [n, picks] of Object.entries(out)) {
     let line = `${n.padEnd(20)} ${picks.join(", ")}`;
-    if (truth) { const hit = picks.filter((p) => truth.includes(p.toLowerCase())).length;
+    if (truth) { const hit = [...new Set(picks.map((p) => p.toLowerCase()))]
+        .filter((p) => truth.includes(p)).length;
       line += `\n${" ".repeat(20)} precision@${k}=${(hit / k).toFixed(2)} recall@${k}=${(hit / truth.length).toFixed(2)}`; }
     console.log(line);
   }
