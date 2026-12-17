@@ -19,7 +19,7 @@ import { Typed } from "@/components/typed";
 import { Why } from "@/components/why";
 
 // Public on purpose: it is in the mail link.
-const CONTACT = process.env.NEXT_PUBLIC_CONTACT_EMAIL ?? "coimbra@spyglass.run";
+const CONTACT = process.env.NEXT_PUBLIC_CONTACT_EMAIL || "coimbra@spyglass.run";
 
 const MAILTO = `mailto:${CONTACT}?subject=${encodeURIComponent("spyglass beta access")}&body=${encodeURIComponent("Name:\nOrganization:\nWhat do you want to annotate?\n")}`;
 

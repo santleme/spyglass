@@ -80,8 +80,9 @@ test("the organization logo is a raster at or above Google's 112x112 minimum", (
   assert.ok(robots.includes("Allow: /"));
   assert.doesNotMatch(robots, /Disallow:.*logo/);
 });
+
 test("landing contact email defaults to coimbra@spyglass.run, never a personal inbox", () => {
   const page = read("src/app/page.tsx");
-  assert.ok(page.includes('process.env.NEXT_PUBLIC_CONTACT_EMAIL ?? "coimbra@spyglass.run"'));
+  assert.ok(page.includes('process.env.NEXT_PUBLIC_CONTACT_EMAIL || "coimbra@spyglass.run"'));
   assert.doesNotMatch(page, /@gmail\.com/, "landing must not publish a personal Gmail");
 });
