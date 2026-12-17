@@ -28,18 +28,25 @@ def _call(job, method, path, data=None, headers=None, timeout=300):
     return urllib.request.urlopen(request, timeout=timeout)
 
 
-def _upload(job, output, path):
-    relative = urllib.parse.quote(path.relative_to(output).as_posix())
-    for attempt in range(3):
+_DONE_ATTEMPTS = 5
+
+
+def _call_with_retry(job, method, path, data=None, headers=None, timeout=300, attempts=3):
+    for attempt in range(attempts):
         try:
-            return _call(job, "PUT", f"outputs/{relative}", path.read_bytes()).close()
+            return _call(job, method, path, data, headers, timeout).close()
         except urllib.error.HTTPError as error:
-            if error.code < 500 or attempt == 2:
+            if error.code < 500 or attempt == attempts - 1:
                 raise
         except OSError:
-            if attempt == 2:
+            if attempt == attempts - 1:
                 raise
         time.sleep(2 ** attempt)
+
+
+def _upload(job, output, path):
+    relative = urllib.parse.quote(path.relative_to(output).as_posix())
+    return _call_with_retry(job, "PUT", f"outputs/{relative}", path.read_bytes())
 
 
 class _Progress:
@@ -205,7 +212,9 @@ def _execute(job, produce, model_load_seconds=None, model_load_unavailable_reaso
         if last:
             result["progress"] = last
         try:
-            _call(job, "POST", "done", json.dumps(result).encode(), {"Content-Type": "application/json"}).close()
+            _call_with_retry(
+                job, "POST", "done", json.dumps(result).encode(),
+                {"Content-Type": "application/json"}, attempts=_DONE_ATTEMPTS)
         except urllib.error.HTTPError as error:
             if error.code != 409:  # 409: the job was cancelled or timed out meanwhile; nothing to report
                 raise

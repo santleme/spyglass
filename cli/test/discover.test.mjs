@@ -12,6 +12,8 @@ let server, api, input, jobs, keys, balance, resumeHeaders, expired, uploads, up
 // One 429 on the next idempotency lookup, so a test can prove the retry keeps
 // the caller's headers and waits what the response asked for.
 let rateLimitLookup = 0;
+let discoveredConceptsOverride = null;
+let nextEstimateError = null;
 
 const concepts = [
   { name: "cat", categories: { animal: 2 }, frames_seen: 2, example_phrases: ["two cats"], verified: null },
@@ -28,6 +30,11 @@ before(async () => {
     req.on("end", () => {
       let body = {}; try { body = data ? JSON.parse(data) : {}; } catch {}
       if (req.url === "/v1/estimates") {
+        if (nextEstimateError) {
+          const { status, error } = nextEstimateError;
+          nextEstimateError = null;
+          return json({ error }, status);
+        }
         estimateRequests.push(body);
         const max = body.kind === "discover" ? 250_000 : body.frames * 2_000;
         return json({ max_cost_micro: max, max_cost_usd: max / 1_000_000, balance_micro: balance,
@@ -88,11 +95,12 @@ before(async () => {
         if (match[2] === "/start") {
           job.state = "completed";
           if (job.config.kind === "discover") {
+            const activeConcepts = discoveredConceptsOverride ?? concepts;
             job.used_micro = job.reserved_micro; job.used_usd = job.reserved_usd;
-            job.report = { kind: "discover", sampled_frames: 2, images: 2, concepts, failures: [] };
+            job.report = { kind: "discover", sampled_frames: 2, images: 2, concepts: activeConcepts, failures: [] };
             Object.assign(job, { discovery_id: job.id, reusable: true, max_classes: 10,
               expires_at: Math.floor(Date.now() / 1000) + 86_400,
-              candidates: concepts.map((c) => ({ ...c, aliases: [], warnings: c.verified === false ? ["unverified"] : [] })),
+              candidates: activeConcepts.map((c) => ({ ...c, aliases: [], warnings: c.verified === false ? ["unverified"] : [] })),
               suggested: ["cat", "couch"], experimental_suggestion: ["couch", "cat"],
               evidence: { version: 1, counts: { frames: 2, raw_captions: 2, raw_captions_truncated: 0, parsed_phrases: 3, spans: 3, dropped_spans: 1, parsed_phrases_without_spans: 1 },
                 concepts: { cat: { span_forms: [{ form: "two cats", count: 1, frames: [0] }] } },
@@ -198,9 +206,11 @@ test("estimate --prompt sends {class, prompt} only for the prompted class", asyn
     ["estimate", input, "--objects", "pcb", "--prompt", "pcb="],
     ["estimate", input, "--objects", "pcb", "--prompt", `pcb=${"x".repeat(201)}`],
     ["estimate", input, "--objects", "auto", "--prompt", "pcb=board"],
+    ["estimate", input, "--objects", "pcb,board", "--prompt", "pcb=board"],
+    ["estimate", input, "--objects", "pcb,board", "--prompt", "pcb=green board", "--prompt", "board=green board"],
   ]) {
     const bad = await run(args);
-    assert.notEqual(bad.code, 0, args.join(" "));
+    assert.equal(bad.code, 2, args.join(" "));
   }
   assert.equal(estimateRequests.length, before + 1, "invalid prompts never reach the API");
 });
@@ -691,4 +701,63 @@ test("a rate-limited lookup is retried with its headers, after Retry-After", asy
   assert.deepEqual(sent.slice(0, 2), ["1", "1"],
     "the retried request kept x-spyglass-resume-sequence; rebuilding headers drops it");
   assert.ok(elapsed < 15_000, `waited ${elapsed}ms: Retry-After (1 s) was not honoured`);
+});
+
+test("annotate --objects auto preserves commas inside discovered concept names", async () => {
+  const output = join(await mkdtemp(join(tmpdir(), "spyglass-cli-out-")), "comma");
+  discoveredConceptsOverride = [
+    { name: "salt, pepper", categories: { food: 2 }, frames_seen: 2, example_phrases: ["salt and pepper"], verified: true },
+    { name: "cat", categories: { animal: 1 }, frames_seen: 1, example_phrases: ["a cat"], verified: true },
+  ];
+  try {
+    const result = await run(["annotate", input, "--objects", "auto", "--frames", "16",
+      "--discover-frames", "5", "--max-cost", "0.30", "--output", output, "--no-wait"]);
+    assert.equal(result.code, 0, result.stdout + result.stderr);
+    const created = JSON.parse(result.stdout);
+    assert.deepEqual(created.config.objects, ["salt, pepper", "cat"]);
+    assert.deepEqual(created.discovered_objects, ["salt, pepper", "cat"]);
+  } finally { discoveredConceptsOverride = null; }
+});
+
+test("JSON error output preserves reason, reasons, and retry_after_seconds from the API", async () => {
+  try {
+    nextEstimateError = {
+      status: 429,
+      error: {
+        code: "limit_reached",
+        message: "Daily cap reached.",
+        reason: "daily_cap",
+        reasons: ["active_jobs", "daily_cap"],
+      },
+    };
+    const limited = await run(["estimate", input, "--objects", "cat"]);
+    assert.equal(limited.code, 1, limited.stdout + limited.stderr);
+    const limitedErr = JSON.parse(limited.stdout).error;
+    assert.equal(limitedErr.code, "limit_reached");
+    assert.equal(limitedErr.reason, "daily_cap");
+    assert.deepEqual(limitedErr.reasons, ["active_jobs", "daily_cap"]);
+    assert.equal("retry_after_seconds" in limitedErr, false);
+
+    nextEstimateError = {
+      status: 429,
+      error: { code: "rate_limited", message: "Slow down.", retry_after_seconds: 17 },
+    };
+    const throttled = await run(["estimate", input, "--objects", "cat"]);
+    assert.equal(throttled.code, 1, throttled.stdout + throttled.stderr);
+    const throttledErr = JSON.parse(throttled.stdout).error;
+    assert.equal(throttledErr.code, "rate_limited");
+    assert.equal(throttledErr.retry_after_seconds, 17);
+    assert.equal("reason" in throttledErr, false);
+    assert.equal("reasons" in throttledErr, false);
+
+    nextEstimateError = {
+      status: 400,
+      error: { code: "bad_objects", message: "Invalid objects." },
+    };
+    const badObj = await run(["estimate", input, "--objects", "cat"]);
+    assert.equal(badObj.code, 2, badObj.stdout + badObj.stderr);
+    const badObjErr = JSON.parse(badObj.stdout).error;
+    assert.equal(badObjErr.code, "bad_objects");
+    assert.ok(badObjErr.hint && badObjErr.hint.length > 10);
+  } finally { nextEstimateError = null; }
 });

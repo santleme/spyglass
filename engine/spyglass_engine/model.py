@@ -4,6 +4,8 @@ import contextlib
 import os
 from collections import OrderedDict
 
+from .frames import InputError
+
 SAM3_COMMIT = "e5c4f025d249bee7882e25251e6c331f3830d101"
 # Concepts per job are capped at 10, but the runner reuses one Sam3 across jobs:
 # an unbounded text cache would pin device tensors for every concept ever seen.
@@ -154,11 +156,12 @@ def check_prompt_tokens(tokenizer, prompts):
 
     The manifest records the prompt as what was used, so a truncated prompt
     would make the dataset lie about its own provenance. encode() excludes
-    SOT/EOT, hence 30."""
+    SOT/EOT, hence 30. Raises InputError (a ValueError subclass) so the runner
+    surfaces the message to the caller rather than masking it."""
     for prompt in prompts:
         count = len(tokenizer.encode(prompt))
         if count > MAX_PROMPT_TOKENS:
-            raise ValueError(
+            raise InputError(
                 f"detection prompt {prompt!r} is {count} model tokens; "
                 f"the limit is {MAX_PROMPT_TOKENS} (the text encoder truncates beyond it)")
 
@@ -238,6 +241,12 @@ class Sam3:
         tensor = v2.functional.to_image(pil).to(self.device)
         return self.processor.transform(tensor).unsqueeze(0)
 
+    def validate_prompts(self, prompts):
+        """Reject any prompt over MAX_PROMPT_TOKENS before extracting or encoding frames."""
+        uncached = [prompt for prompt in prompts if prompt not in self._language]
+        if uncached:
+            check_prompt_tokens(self._tokenizer, uncached)
+
     def _language_outputs(self, concept):
         """The text prompt encoded once, then reused from a bounded LRU cache.
 
@@ -245,11 +254,11 @@ class Sam3:
         instance across jobs, so retention is capped: past MAX_CACHED_CONCEPTS the
         least recently used concept's tensors are dropped.
         """
-        check_prompt_tokens(self._tokenizer, [concept])
         cached = self._language.get(concept)
         if cached is not None:
             self._language.move_to_end(concept)
             return cached
+        check_prompt_tokens(self._tokenizer, [concept])
         with self._placement(), self.torch.autocast(self.device, dtype=self.torch.bfloat16), \
                 self.torch.inference_mode():
             cached = {key: value.detach() for key, value in
@@ -340,6 +349,9 @@ class Sam3:
         # operating points offline and must reproduce the strict
         # probs > threshold keep rule exactly, which 4-decimal rounding
         # breaks for detections landing on a threshold.
+        # Validate any uncached prompt before paying the vision backbone cost,
+        # so direct callers (outside pipeline.annotate) also fail fast.
+        self.validate_prompts(concepts)
         # The image embedding is computed once and reused for every concept.
         torch = self.torch
         processor = self.processor

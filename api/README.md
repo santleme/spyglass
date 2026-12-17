@@ -72,7 +72,7 @@ If the key changed, or the ref is from before links were reproducible, a retry r
 microdollars in the ledger (`src/pricing.ts` is the single source of truth: video US$6/hour at
 1 FPS charged per produced frame, images US$2/1,000, discovery included with annotate up to 20
 sampled frames and US$0.25 standalone, failed jobs free). An included discovery is charged like a
-standalone one and refunded when the one annotate job linked to it completes; the 24-hour limit
+standalone one and refunded when the one annotate job linked to it settles (completes, fails, or is cancelled after starting; not if cancelled while uploading); the 24-hour limit
 applies when the link is accepted. Historical ledger rows carry unit='credit' and never enter a
 dollar balance (migration 0005). Device-code polling is limited to 60 requests per client IP per
 minute by default (configurable with `DEVICE_POLL_RATE_LIMIT`). Result-file downloads have a

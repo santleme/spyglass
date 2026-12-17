@@ -14,7 +14,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { Command, InvalidArgumentError, Option } from "commander";
 import { banner, startScreen } from "./banner/index.js";
-import { CliError as BaseCliError } from "./errors.js";
+import { CliError as BaseCliError, type ErrorDetail } from "./errors.js";
 import { describe, DESCRIPTION, JOIN } from "./help.js";
 import { createProgress, type Progress } from "./progress/engine.js";
 import type { JobSnapshot } from "./progress/model.js";
@@ -42,6 +42,7 @@ const HINTS: Record<string, { hint: string; next?: string }> = {
   not_ready: { hint: "The job has not finished yet.", next: "spyglass status <job>" },
   output_not_empty: { hint: "Pick an empty or new --output directory; existing files are never overwritten." },
   bad_input: { hint: "Supported: jpg/png/webp/bmp images, mp4/mov/mkv/webm/avi videos, a folder of them, or a direct file link." },
+  bad_objects: { hint: "Give 1 to 10 distinct printable classes (at most 100 chars) with distinct detection prompts (at most 200 chars and 30 model tokens)." },
   unsafe_url: { hint: "Use a direct media link on a public host; links to local/private hosts and insecure redirects are blocked." },
   network: { hint: "Check connectivity and the API address.", next: "spyglass doctor" },
   no_api: { hint: "Pass --api <url>, set SPYGLASS_API, or log in with an invite link.", next: "spyglass join <invite link>" },
@@ -61,8 +62,8 @@ const HINTS: Record<string, { hint: string; next?: string }> = {
   output_restore_failed: { hint: "Your existing files were never deleted; the directory holding them is named in the message above." },
 };
 class CliError extends BaseCliError {
-  constructor(message: string, exit = 1, code = "error", job?: string) {
-    super(message, exit, code, job);
+  constructor(message: string, exit = 1, code = "error", job?: string, detail?: ErrorDetail) {
+    super(message, exit, code, job, detail);
     const known = HINTS[code];
     if (known) { this.hint = known.hint; this.next = known.next?.replace("<job>", job ?? "<job>"); }
   }
@@ -181,10 +182,18 @@ async function request(path: string, init: RequestInit & { duplex?: "half" } = {
     response = await send();
   }
   if (!response.ok) {
-    const problem = (await response.json().catch(() => ({}))) as { error?: { code: string; message: string } };
+    const problem = (await response.json().catch(() => ({}))) as {
+      error?: { code?: string; message?: string; reason?: unknown; reasons?: unknown; retry_after_seconds?: unknown };
+    };
     const code = problem.error?.code ?? `http_${response.status}`;
     const exit = response.status === 401 ? 3 : response.status === 402 ? 4 : response.status === 400 ? 2 : 1;
-    throw new CliError(problem.error?.message ?? `Request failed (${response.status}).`, exit, code);
+    const detail: ErrorDetail = {};
+    if (typeof problem.error?.reason === "string" && problem.error.reason) detail.reason = problem.error.reason;
+    if (Array.isArray(problem.error?.reasons) && problem.error.reasons.length && problem.error.reasons.every((r) => typeof r === "string"))
+      detail.reasons = problem.error.reasons;
+    if (typeof problem.error?.retry_after_seconds === "number" && Number.isFinite(problem.error.retry_after_seconds) && problem.error.retry_after_seconds >= 0)
+      detail.retry_after_seconds = problem.error.retry_after_seconds;
+    throw new CliError(problem.error?.message ?? `Request failed (${response.status}).`, exit, code, undefined, detail);
   }
   return response;
 }
@@ -337,7 +346,10 @@ function checkObjects(objects: string, prompts: string[] = []) {
   if (!names.length || names.length > 10 || new Set(names).size !== names.length
     || names.some((n) => n.length > 100 || NON_PRINTABLE.test(n)))
     throw new CliError("Give 1 to 10 distinct printable concepts of at most 100 characters (invisible Unicode such as U+200B or U+202F is not printable).", 2, "bad_input");
-  parsePrompts(names, prompts);
+  const chosen = parsePrompts(names, prompts);
+  const effective = names.map((name) => chosen.get(name) ?? name);
+  if (new Set(effective).size !== effective.length)
+    throw new CliError("Effective prompts must be distinct: two classes cannot use the same detection prompt.", 2, "bad_input");
 }
 
 /** --prompt "pcb=green board with electronic components": one optional
@@ -478,8 +490,8 @@ const balanceFor = (balance: number, cost: number) => (balance < cost ? dollarsF
 const authorized = (micro: number) => `$${(micro / 1_000_000).toFixed(6).replace(/(\.\d{2,}?)0+$/, "$1")}`;
 type Options = { expectFiles?: string; objects: string; prompt?: string[]; format: string; frames: number; dedup?: number; interval?: number; maxCost?: number; output: string; wait: boolean; discoverFrames: number; discoveryId?: string };
 const fileSpecs = (files: Awaited<ReturnType<typeof collect>>) => files.map(({ name, size }) => ({ name, size }));
-const settings = (files: Awaited<ReturnType<typeof collect>>, o: Options) => ({
-  files: fileSpecs(files), objects: objectSpecs(o),
+const settings = (files: Awaited<ReturnType<typeof collect>>, o: Options, objects: ReturnType<typeof objectSpecs> = objectSpecs(o)) => ({
+  files: fileSpecs(files), objects,
   format: o.format, frames: o.frames, dedup: o.dedup ?? null, interval: o.interval ?? null,
 });
 const discoverSettings = (files: Awaited<ReturnType<typeof collect>>, frames: number, included = false) =>
@@ -489,9 +501,9 @@ const discoverSettings = (files: Awaited<ReturnType<typeof collect>>, frames: nu
  *  objects chosen by the calling agent) and by the second leg of
  *  --objects auto (objects chosen by the ranking), so in both modes the
  *  media is uploaded exactly once, for discovery. */
-const discoverySettings = (o: Options) => ({
+const discoverySettings = (o: Options, objects: ReturnType<typeof objectSpecs> = objectSpecs(o)) => ({
   discovery_id: o.discoveryId,
-  objects: objectSpecs(o),
+  objects,
   format: o.format, frames: o.frames, dedup: o.dedup ?? null, interval: o.interval ?? null,
 });
 function checkDiscoveryInput(input: string | undefined, o: Options) {
@@ -726,8 +738,8 @@ program.command("join").argument("<link>").action(async (link: string) => {
   const api = await apiUrl();
   const reply = await json<{ token: string; user_id: string; email: string | null; balance_micro: number; balance_usd: number }>("/v1/auth/invite", { invite: url.hash.slice(1) }, {}, true);
   await save(api, reply.token);
-  // The email is only a label (it may be shared or absent); the account is
-  // its user_id, and the join answer carries its exact balance.
+  // Email is the account identity (nullable only on legacy accounts);
+  // the join answer carries user_id, email and the exact balance.
   print({ ok: true, user_id: reply.user_id, email: reply.email, balance_micro: reply.balance_micro, balance_usd: reply.balance_usd },
     `Logged in as ${reply.email ?? reply.user_id} with ${dollars(reply.balance_micro)} balance. Try: spyglass balance`);
 });
@@ -926,7 +938,7 @@ async function authorize(maxCostUsd: number | undefined, estimateMicro: () => Pr
 
 program.command("discover")
   .argument("<input>", INPUT)
-  .option("--frames <n>", "frames to look at, 1 to 20; discovery is a flat $0.25, refunded when the linked annotate job completes", integer, 20)
+  .option("--frames <n>", "frames to look at, 1 to 20; discovery is a flat $0.25, refunded when the linked annotate job settles (completes, fails, or is cancelled after starting; not if cancelled while uploading)", integer, 20)
   .option("--standalone", "pay the flat $0.25 with no refund: by default discovery is included, so annotating from its discovery_id refunds the fee (an abandoned discovery still pays it)")
   .option("--max-cost <usd>", "cap on the upfront amount this command may take (the $0.25 discovery fee, refunded later only if annotated); required in JSON/non-interactive mode, confirmed interactively otherwise", money)
   .option("--no-wait", "submit the job and return at once: the job ID in human mode, the full job object in JSON mode")
@@ -1054,7 +1066,8 @@ annotation(program.command("annotate"))
       // Agent-guided: classes chosen from the discovery candidates, media
       // reused server-side. No collect, no upload — POST the job with the
       // discovery_id and start it. The cap covers the annotate leg; an
-      // included discovery's fee is refunded on top when this completes.
+      // included discovery's fee is refunded on top when this settles
+      // (completes, fails, or is cancelled after starting).
       ui().plan(["label", "export"]);
       const config = discoverySettings(o);
       const budget = await authorize(o.maxCost, async () => {
@@ -1177,9 +1190,10 @@ annotation(program.command("annotate"))
     // included_discovery_job and asset_job from it, so the included-fee
     // refund, the one-annotate-per-discovery link and input retention
     // behave as before. Explicit objects upload their files as always.
-    const annotate = settings(files, { ...o, objects });
+    const specs = discovered ? discovered.map((c) => c.name) : undefined;
+    const annotate = settings(files, o, specs);
     const config = discoveryJobId
-      ? discoverySettings({ ...o, objects, discoveryId: discoveryJobId })
+      ? discoverySettings({ ...o, discoveryId: discoveryJobId }, specs)
       : annotate;
     // The same command on the same files resumes the same job; it is never billed twice. --output marks a new run.
     // Auto runs key on files+options only (autoKey, looked up before any
@@ -1280,6 +1294,7 @@ program.command("evidence").argument("<job>", "discovery job id, listed by spygl
     : `${data.id}  evidence recorded. Use --json for the full block.`);
 });
 program.command("download").argument("<job>", "job id, listed by spyglass jobs").option("--output <dir>", "folder for the dataset; must be empty or new", "./dataset").action(async (id, o) => {
+  await checkOutput(o.output);
   ui().plan(["label", "export"]);
   await follow(encodeURIComponent(id), `re-run spyglass download ${id} to keep waiting for the same job.`);
   const output = await download(encodeURIComponent(id), o.output);
@@ -1313,7 +1328,18 @@ if (greeting) {
   const exit = error instanceof BaseCliError ? error.exit : 1;
   const hint = error instanceof BaseCliError ? error.hint ?? HINTS[error.code]?.hint : undefined;
   const next = error instanceof BaseCliError ? error.next : undefined;
-  const detail = { error: { code: error.code ?? "error", message: error.message, hint, next }, job: error.job };
+  const detail = {
+    error: {
+      code: error.code ?? "error",
+      message: error.message,
+      hint,
+      next,
+      ...(error instanceof BaseCliError && error.reason !== undefined ? { reason: error.reason } : {}),
+      ...(error instanceof BaseCliError && error.reasons !== undefined ? { reasons: error.reasons } : {}),
+      ...(error instanceof BaseCliError && error.retry_after_seconds !== undefined ? { retry_after_seconds: error.retry_after_seconds } : {}),
+    },
+    job: error.job,
+  };
   if (jsonMode()) process.stdout.write(jsonLine(detail));
   else {
     const lines = [`error: ${error.message}`];

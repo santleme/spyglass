@@ -60,6 +60,9 @@ values fall back to the default instead of failing a job, except where noted.
 | `SPYGLASS_PREFETCH_BYTES` | 512 MiB | Byte budget for decoded frames held ahead of inference. A single frame larger than the budget is still admitted, alone. Unparsable values fall back to the default. |
 | `SPYGLASS_FFMPEG_THREADS` | CPU count | Threads per ffmpeg decode, so a host can hand CPU to something else. `0`, empty or non-numeric leaves the CPU-count default. |
 | `SPYGLASS_FFMPEG_HW` | software decoding | `auto`/`cuda`/`vaapi`/`qsv` (or `1`/`true`/`yes`/`on` for auto) opts into hardware decoding. `0`/`software`/`none`/`false`/`no` states the default. **No graceful fallback:** where device libraries are absent, hardware probing can abort the process — that is why it is opt-in, and unknown values are passed through to ffmpeg as-is. |
+| `SPYGLASS_CAPTION_BATCH` | `8` (unset) | Discovery frames captioned per pass (baked into `discover_app.py` at deploy time). `0` rolls back to the legacy bf16 sequential path (`1`); `1` also means `8`; integers `> 1` cap at `8`. Unparsable values fall back to `1`. |
+| `SPYGLASS_CAPTION_DTYPE` | `fp16` on `< sm80` (T4), `bf16` on Ampere+/CPU | Discovery captioner dtype override (`fp16`/`float16` or `bf16`/`bfloat16`) when batching is active (baked into `discover_app.py` at deploy time). Ignored when `SPYGLASS_CAPTION_BATCH=0` (rollback restores bf16 whole). |
+| `SPYGLASS_TRITON_CACHE` | on (unset) | Persists the compiled Triton kernel cache for `discover_app.py` on the weights volume (seed-copy per container). `0` at deploy time rolls back to the per-container cache. |
 
 ## Benchmark scripts (`bench_*.py`)
 

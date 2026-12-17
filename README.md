@@ -21,9 +21,10 @@ component's dependencies must be installed first). `npm run typecheck:api` and `
 TypeScript packages. CI runs these checks independently alongside the landing-page lint and production build.
 
 The site deploys from GitHub Actions (`.github/workflows/vercel.yml`), not Vercel's Git
-integration, so pushes that don't change site files never spend deployment quota: `main`
-deploys as production, any other branch as a preview, and only when site files changed
-since that branch's last successful deployment. It needs three repository secrets:
+integration, so pushes that don't change site files never spend deployment quota: pushes
+to `main` deploy as production when site files changed since its last successful
+deployment, and previews for other branches are triggered manually via `workflow_dispatch`
+on that branch. It needs three repository secrets:
 `VERCEL_TOKEN`, `VERCEL_ORG_ID` and `VERCEL_PROJECT_ID`.
 The API and the GPU service deploy automatically from GitHub Actions on every push to
 `main` that touches `api/` or `engine/` (`.github/workflows/deploy.yml`). It needs four

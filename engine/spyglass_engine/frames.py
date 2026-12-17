@@ -299,7 +299,7 @@ def _extract_single_pass(video, wanted, targets, duration, by_index=False):
     return True
 
 
-def extract_frames(video, times, targets, duration, fps):
+def extract_frames(video, times, targets, duration, fps, probed_times=None):
     """Extract the frame on screen at each timestamp; returns one success flag per timestamp, in order.
 
     A single decode pass wins unless the sampling is so sparse that decoding the whole video costs
@@ -308,8 +308,11 @@ def extract_frames(video, times, targets, duration, fps):
     2026-12-13 on Modal (L4 container, 600 s 720p30, 500 frames): single pass ~4 s, against
     172.7 s for one seek per frame and 37.2 s for 16 parallel seeks. AVI never seeks, because
     seeking in it can land on the wrong frame: if its decode pass fails, the frames are reported failed.
+
+    Callers that already ran `frame_times(video, fps)` may pass `(frames, avi)` via `probed_times`
+    (with duplicate timestamps preserved for AVI index lookup) to avoid a second full-packet scan.
     """
-    frames, avi, _ = frame_times(video, fps)
+    frames, avi = probed_times if probed_times is not None else frame_times(video, fps)[:2]
     starts = [shown_at(frames, seconds) for seconds in times]
     if avi or (len(times) >= 8 and duration * fps <= 200 * len(times)):
         wanted = [bisect_right(frames, start) - 1 for start in starts] if avi else starts
@@ -322,8 +325,9 @@ def extract_frames(video, times, targets, duration, fps):
         if avi:
             return [False] * len(times)
     # Eight processes share the machine, so each decoder gets a small slice of the threads a
-    # single-pass decode uses; more would only make them fight for cores.
-    threads = max(1, decode_threads() // 8)
+    # single-pass decode uses; more would only make them fight for cores. decode_threads() may
+    # return None when os.cpu_count() is unavailable.
+    threads = max(1, (decode_threads() or 1) // 8)
     with ThreadPoolExecutor(min(8, len(times))) as pool:
         return list(pool.map(
             lambda pair: extract(video, f"{max(0, pair[0] - 0.00001):.6f}", pair[1], threads),
@@ -530,13 +534,17 @@ def select(paths, max_frames, interval=None, dedup=None):
             duration, fps = probe_video(source)
             # Sample only the span that has pictures: audio can start earlier or run longer than the video, and
             # samples out there would be copies of the first or last frame.
-            shown, _, end = frame_times(source, fps)
-            shown = sorted(set(shown))
-            start = max(0, shown[0])
+            raw_shown, avi, end = frame_times(source, fps)
+            unique_shown = sorted(set(raw_shown))
+            start = max(0, unique_shown[0])
             duration = round(min(duration, end) - start, 4)  # timestamps are printed rounded: 0.999999 is 1
             # array('d'), not a list of floats: every video's frame times are
             # held until allocation, and a job may carry many long videos.
-            probed.append(("video", start, duration, fps, array("d", shown)))
+            # Keep un-deduplicated timestamps only when an AVI actually repeats
+            # one, since AVI single-pass selection indexes decoded output frames.
+            shown = array("d", unique_shown)
+            raw_for_extract = array("d", raw_shown) if avi and len(raw_shown) != len(unique_shown) else shown
+            probed.append(("video", start, duration, fps, shown, avi, raw_for_extract))
             usable_count += 1
         except (InputError, OSError, subprocess.TimeoutExpired) as error:
             probed.append(("error", str(error)))
@@ -575,13 +583,14 @@ def select(paths, max_frames, interval=None, dedup=None):
         if entry[0] == "image":
             frames.append((source, source.name, source_index, None))
             continue
-        _, start, duration, fps, shown = entry
+        _, start, duration, fps, shown, avi, raw_for_extract = entry
         try:
             last = None
             times = [round(start + t, 3) for t in sample_times(duration, granted[position], interval)]
             times = one_sample_per_frame(shown, times, spread=interval is None)
             targets = [Path(workdir.name) / f"{position:05d}_{i:06d}.jpg" for i in range(len(times))]
-            extracted = extract_frames(source, times, targets, start + duration, fps)
+            extracted = extract_frames(source, times, targets, start + duration, fps,
+                                       probed_times=(raw_for_extract, avi))
             for seconds, target, ok in zip(times, targets, extracted, strict=True):
                 if not ok:
                     failures.append({"source": source.name, "timestamp": seconds, "error": "frame extraction failed"})
