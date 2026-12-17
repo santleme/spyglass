@@ -20,7 +20,7 @@ defaults to the canonical host (`SPYGLASS_API` overrides it for local dev).
 
 ```bash
 npm ci
-printf 'ADMIN_SECRET=%s\nRUNNER_SECRET=%s\nRUNNER_URL=http://127.0.0.1:8788/\n' "$(openssl rand -hex 24)" "$(openssl rand -hex 24)" > .dev.vars
+cp .dev.vars.example .dev.vars   # then fill in ADMIN_SECRET, RUNNER_SECRET, RUNNER_URL
 npm run dev -- --local --port 8787   # first creates or upgrades the local database; --local keeps the AI binding offline
 ```
 

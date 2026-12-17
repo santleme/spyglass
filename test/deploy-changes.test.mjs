@@ -67,6 +67,25 @@ test("every D1 migration is applied by the deploy workflow", () => {
   }
 });
 
+test("every D1 migration is known to the local applier", () => {
+  // db-local.mjs re-implements deploy.yml's gating for local databases.
+  // A migration it never references silently never reaches a local D1,
+  // so local dev runs against a schema production does not have.
+  // Sole exemption: 0002 is already in schema.sql verbatim (the
+  // multipart_uploads table), which db-local applies first, so a local
+  // database can never be missing it.
+  const local = readFileSync(new URL("../api/scripts/db-local.mjs", import.meta.url), "utf8");
+  const schema = readFileSync(new URL("../api/schema.sql", import.meta.url), "utf8");
+  assert.ok(schema.includes("CREATE TABLE IF NOT EXISTS multipart_uploads"),
+    "0002 exemption depends on schema.sql carrying multipart_uploads");
+  const migrations = readdirSync(new URL("../api/migrations/", import.meta.url))
+    .filter((name) => name.endsWith(".sql") && name !== "0002_multipart_uploads.sql");
+  assert.ok(migrations.length > 0);
+  for (const name of migrations) {
+    assert.ok(local.includes(`d1("--file", "migrations/${name}")`), `${name} is never applied by db-local.mjs`);
+  }
+});
+
 test("the Triton cache kill switch is wired into the deploy workflow", () => {
   // SPYGLASS_TRITON_CACHE only rolls back production if the deploy
   // actually injects it into the discover app image; a flag that

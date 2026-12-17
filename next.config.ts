@@ -35,7 +35,19 @@ const nextConfig: NextConfig = {
       { key: "Link", value: '</llms.txt>; rel="llms-txt", </llms-full.txt>; rel="llms-full-txt", </.well-known/agent-skills/index.json>; rel="agent-skills", </.well-known/ard.json>; rel="ard"' },
       { key: "Vary", value: "Accept" },
     ];
+    // Security headers on every surface, agent-readable ones included.
+    // The CSP is fitted to what the site actually loads: Next hydration
+    // and the JSON-LD block are inline scripts, styles are inline,
+    // fonts are self-hosted by next/font, and Vercel Analytics posts to
+    // vitals.vercel-insights.com. Anything else is refused.
+    const security = [
+      { key: "Strict-Transport-Security", value: "max-age=63072000; includeSubDomains" },
+      { key: "X-Content-Type-Options", value: "nosniff" },
+      { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+      { key: "Content-Security-Policy", value: "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https://vitals.vercel-insights.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'" },
+    ];
     return [
+      { source: "/:path*", headers: security },
       { source: "/", headers: [{ key: "Link", value: '</llms.txt>; rel="describedby"; type="text/plain", </index.md>; rel="alternate"; type="text/markdown", </.well-known/ard.json>; rel="ard", </.well-known/api-catalog>; rel="api-catalog", </openapi.json>; rel="service-desc"; type="application/json", </.well-known/agent-skills/index.json>; rel="agent-skills"' }, { key: "Vary", value: "Accept" }] },
       // Public machine-readable API description (OpenAPI) and catalog (RFC 9727):
       // readable cross-origin, no credentials involved.
