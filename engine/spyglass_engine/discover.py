@@ -548,7 +548,9 @@ def discover(inputs, output, caption, extract, max_frames=MAX_SAMPLED_FRAMES, on
         # Every frame that reached captioning failed there (e.g. GPU OOM):
         # that is our failure, not an empty scene. Fail the job so it
         # settles at $0 instead of keeping the discovery fee.
-        raise frames.InputError(f"captioning failed on every frame: {failures}")
+        # No failures dump: those entries carry raw exception text (GPU OOM
+        # internals), and InputError text now reaches the account holder.
+        raise frames.InputError(f"captioning failed on every frame ({caption_failed} of {sampled} sampled)")
     notify("exporting", total, total, frames_failed)
     aggregate_started = time.monotonic()
     aggregated, span_records = aggregate_span_discoveries_with_evidence(per_frame_spans)

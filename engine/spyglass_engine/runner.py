@@ -153,7 +153,9 @@ def _execute(job, produce, model_load_seconds=None, model_load_unavailable_reaso
             # to fix it while the real sentence sat in Modal's logs.
             from .frames import InputError
 
-            detail = str(error) if isinstance(error, InputError) else "processing failed"
+            # Bounded: some InputError messages embed a failures list, and the
+            # stored error is a sentence for the account holder, not a dump.
+            detail = str(error)[:500] if isinstance(error, InputError) else "processing failed"
             result = {"error": f"{type(error).__name__}: {detail}"}
         finalize_seconds = None
         if finalize is not None:

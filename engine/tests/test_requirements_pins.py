@@ -80,15 +80,20 @@ REQUIREMENT = re.compile(r"""["']([A-Za-z0-9_.-]+)(?:\[[^\]]+\])?((?:==|>=|<=|~=
 
 
 def image_requirements(path: Path) -> dict[str, str]:
-    """name -> version specifier ("" when unpinned) for one `pip_install` call."""
+    """name -> version specifier ("" when unpinned), across every
+    `pip_install` call in the file: a second call appended later is exactly
+    where an unpinned copy would sneak back in."""
     source = path.read_text()
-    start = source.index(".pip_install(")
-    end = source.index("\n", source.index(")", start))
-    return {
-        name.lower(): (spec or "")
-        for name, spec in REQUIREMENT.findall(source[start:end])
-        if name.lower() not in {"pip", "install"}
-    }
+    found: dict[str, str] = {}
+    for match in re.finditer(r"\.pip_install\(", source):
+        depth, end = 1, match.end()
+        while depth and end < len(source):
+            depth += {"(": 1, ")": -1}.get(source[end], 0)
+            end += 1
+        for name, spec in REQUIREMENT.findall(source[match.end():end]):
+            if name.lower() not in {"pip", "install"}:
+                found[name.lower()] = spec or ""
+    return found
 
 
 def test_discover_image_pins_match_the_source_requirements():

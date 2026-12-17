@@ -68,8 +68,10 @@ const UNIT_CAPS = {
 } as const;
 const warnedCaps = new Set<string>();
 const unitCap = (name: keyof typeof UNIT_CAPS, value: string | undefined) => {
-  const configured = Number(value);
-  if (Number.isSafeInteger(configured) && configured > 0) return configured;
+  // Zero is a deliberate kill switch and stays honoured; empty is not zero,
+  // it is a var someone blanked, and Number("") === 0 would hide that.
+  const configured = value?.trim() ? Number(value) : NaN;
+  if (Number.isSafeInteger(configured) && configured >= 0) return configured;
   const { env: variable, fallback } = UNIT_CAPS[name];
   if (!warnedCaps.has(variable)) {
     warnedCaps.add(variable);
@@ -2030,12 +2032,15 @@ export default {
     }
   },
   async scheduled(_event, env) {
-    // The pre-filter must reach the shortest limit reconcile enforces
-    // (discover queue, 30 min), or the sweep would miss those jobs and only
-    // a read would time them out. reconcile applies the exact per-state,
-    // per-kind limit to each candidate.
-    const stuck = await env.DB.prepare("SELECT * FROM jobs WHERE state IN ('uploading','queued','processing') AND updated_at < ? ORDER BY updated_at LIMIT 100")
-      .bind(now() - Math.min(STUCK, DISCOVER_QUEUE_LIMIT, ANNOTATE_QUEUE_LIMIT, PROCESSING_LIMIT)).all<Job>();
+    // Per-state thresholds, matching reconcile exactly: one shared minimum
+    // would fill the hundred slots with not-yet-stuck processing jobs and
+    // delay genuinely stuck discover jobs behind them tick after tick.
+    const stuck = await env.DB.prepare(`SELECT * FROM jobs WHERE
+        (state = 'uploading' AND updated_at < ?)
+        OR (state = 'processing' AND updated_at < ?)
+        OR (state = 'queued' AND updated_at < CASE WHEN json_extract(config, '$.kind') = 'discover' THEN ? ELSE ? END)
+      ORDER BY updated_at LIMIT 100`)
+      .bind(now() - STUCK, now() - PROCESSING_LIMIT, now() - DISCOVER_QUEUE_LIMIT, now() - ANNOTATE_QUEUE_LIMIT).all<Job>();
     // Bounded like every other sweep below: after an outage this query would
     // otherwise return every stale job at once and run one DB.batch() per row
     // inside a CPU-limited cron invocation, which times out mid-way and leaves

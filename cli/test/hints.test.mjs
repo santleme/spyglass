@@ -28,10 +28,13 @@ const hints = (() => {
   return entries;
 })();
 
-/** `throw new CliError(message, exit, "code")` with a literal exit number.
- *  The exit sits between two commas, so this cannot pick up the message text. */
+/** `throw new CliError(message, exit, "code")`, exit literal or variable.
+ *  Anchored on the construction so unrelated `, name, "text"` triples in the
+ *  file are not mistaken for error codes; the message may span lines and
+ *  contain parentheses of its own, hence the bounded lazy scan. */
 const literalCodes = new Set(Object.values(sources).flatMap((source) =>
-  [...source.matchAll(/,\s*\d+\s*,\s*"([a-z_]+)"/g)].map((match) => match[1])));
+  [...source.matchAll(/new CliError\([\s\S]{0,400}?,\s*(?:\d+|[A-Za-z_][\w.]*)\s*,\s*"([a-z_]+)"/g)]
+    .map((match) => match[1])));
 
 /** Codes built from the job's state at runtime (follow(): `job_${state}`). */
 const DYNAMIC_CODES = ["job_failed", "job_cancelled"];

@@ -314,7 +314,10 @@ async function collect(input: string) {
   // from one version with an mtime from the other, which --expect-files would
   // then refuse for no visible reason.
   return Promise.all(paths.map(async (path) => {
-    const info = await stat(path).catch(() => { throw new CliError(`No such file or directory: ${path}`, 2, "bad_input"); });
+    const info = await stat(path).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") throw new CliError(`No such file or directory: ${path}`, 2, "bad_input");
+      throw error;
+    });
     return { path, name: basename(path), size: info.size, mtime: info.mtimeMs, source: resolve(path) };
   }));
 }
