@@ -31,6 +31,12 @@ export interface Env {
   INCLUDED_DISCOVER_PER_DAY?: string; // anti-abuse cap, default LIMITS.includedDiscoverPerDay
 }
 
+// The one canonical API host. Invite links are always minted here, never on
+// the host that happened to receive the issuance: the workers.dev hostname
+// reaches this same Worker (and stays enabled, so links and tokens already
+// issued there keep working), but a new link must not be born on it just
+// because the admin page was opened there.
+const API_ORIGIN = "https://api.spyglass.run";
 const LIMITS = { files: 200, fileBytes: 2 * 1024 ** 3, jobBytes: 2 * 1024 ** 3, partBytes: 50 * 1024 ** 2, frames: 2000, concepts: 10, activeJobs: 4, perMinute: 600, resultFilesPerMinute: 5000, discoverFrames: 20, includedDiscoverPerDay: 10 };
 const FORMATS = ["coco", "yolo", "yolo-seg"];
 /** Included-discovery executions per account per day; server-configurable. */
@@ -937,7 +943,7 @@ const safePath = (path: string) => /^[\w.\- ]+(\/[\w.\- ]+)?$/.test(path) && !pa
  *  existing_account: true (an intentional top-up or link replacement).
  *  Without that flag an invite only ever creates a fresh, isolated account.
  *  A same-ref retry is not a new invite and needs no flag. */
-async function createInvite(env: Env, origin: string, input: { email: string; balance_usd?: number; ref: string; existing_account?: boolean }) {
+async function createInvite(env: Env, input: { email: string; balance_usd?: number; ref: string; existing_account?: boolean }) {
   const grantMicro = Math.round((input.balance_usd ?? usd(PRICING.beta_grant_micro)) * 1_000_000);
   const email = String(input.email ?? "").trim().toLowerCase();
   if (!/^[^\s@<>"']+@[^\s@<>"']+\.[^\s@<>"']+$/.test(email) || !Number.isInteger(grantMicro) || grantMicro < 0 || grantMicro > 1_000_000_000 ||
@@ -1031,7 +1037,7 @@ async function createInvite(env: Env, origin: string, input: { email: string; ba
   const accountCreated = owner.id === freshId;
   const balanceMicro = await balance(env, owner.id);
   // The code sits after "#", so it is never sent to the server or written to its logs.
-  const link = `${origin}/join#${invite}`;
+  const link = `${API_ORIGIN}/join#${invite}`;
   const message = linkReplaced
     ? `Granted ${dollars(grantMicro)} to ${email} (balance ${dollars(balanceMicro)}), but a newer invite replaced this link while granting, so this link no longer works. Use the newest link instead; do not grant again to fix the link.`
     : `You are in the spyglass private beta with ${dollars(balanceMicro)} of free processing balance. Video is $0.10 per minute at 1 frame per second, images are $2 per 1,000, and object discovery is included with annotation.\n\nOpen your private link to get started:\n${link}`;
@@ -1044,27 +1050,33 @@ async function createInvite(env: Env, origin: string, input: { email: string; ba
     }).catch(() => null);
     emailed = Boolean(sent?.ok);
   }
-  return { email, account_created: accountCreated, balance_micro: balanceMicro, balance_usd: usd(balanceMicro), link, link_replaced: linkReplaced, emailed, ...(emailed ? {} : { message }) };
+  return { email, account_created: accountCreated, replayed: prior !== null, balance_micro: balanceMicro, balance_usd: usd(balanceMicro), link, link_replaced: linkReplaced, emailed, ...(emailed ? {} : { message }) };
 }
 
 const escape = (value: string) => value.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 async function adminPage(env: Env, notice = "", topUpEmail = "", topUpBalanceUsd = "20") {
   const people = await env.DB.prepare("SELECT u.email, COALESCE(SUM(CASE WHEN l.unit = 'micro_usd' THEN l.amount ELSE 0 END), 0) AS balance_micro FROM users u LEFT JOIN ledger l ON l.user_id = u.id GROUP BY u.id ORDER BY u.created_at DESC LIMIT 100").all<{ email: string; balance_micro: number }>();
+  // Exactly one issuance form on this page: email + amount + Create invite.
+  // There is deliberately no per-person form in the list below — a row of
+  // twin "add balance" forms next to the invite form is how a top-up gets
+  // issued by someone who meant a fresh invite. The list is read-only; the
+  // only way to grant on an existing account is the refusal's own form,
+  // reached by trying to invite an email that already has an account, and
+  // named for exactly what it does.
   // Every rendered form carries its own nonce, and the nonce becomes the
   // issuance ref: resubmitting the same form (double click, browser retry)
-  // replays that one issuance, while any other form — Create link after
-  // Add balance, even seconds later — is a new issuance with a new ref.
-  const form = (who: string, label: string, balanceUsd = "20") => `<form method="post" action="/admin/approve">${who}<input type="hidden" name="nonce" value="${crypto.randomUUID()}">
-<input name="balance_usd" type="number" min="0" max="1000" step="0.01" value="${escape(balanceUsd)}" aria-label="Free balance in US dollars" required><button>${label}</button></form>`;
-  // The list below only holds the 100 most recent accounts, so the refusal
-  // notice carries its own top-up form for the email it names: the way out
-  // it offers is always on the page, listed or not. It carries the amount
-  // that was just typed, so resending a link for $0 cannot quietly become
-  // a $20 grant.
-  const topUp = topUpEmail ? form(`<input type="hidden" name="email" value="${escape(topUpEmail)}"><input type="hidden" name="existing_account" value="1">`, "Add balance and new link", topUpBalanceUsd) : "";
-  return html(`${notice}${topUp}<h2>Invite someone</h2>${form('<input type="email" name="email" placeholder="Their email" required>', "Create link")}<h2>People with access</h2>` +
-    people.results.map((u) => `<article><p>${escape(u.email)}: <b>${escape(dollars(u.balance_micro))}</b> balance</p>${form(`<input type="hidden" name="email" value="${escape(u.email)}"><input type="hidden" name="existing_account" value="1">`, "Add balance and new link")}</article>`).join(""));
+  // replays that one issuance, while any other rendered form is a new
+  // issuance with a new ref.
+  const nonce = () => `<input type="hidden" name="nonce" value="${crypto.randomUUID()}">`;
+  const amount = (balanceUsd: string) => `<input name="balance_usd" type="number" min="0" max="1000" step="0.01" value="${escape(balanceUsd)}" aria-label="Free balance in US dollars" required>`;
+  // The refusal carries the amount that was just typed, so resending a link
+  // for $0 cannot quietly become a $20 grant.
+  const topUp = topUpEmail ? `<form method="post" action="/admin/approve"><input type="hidden" name="email" value="${escape(topUpEmail)}"><input type="hidden" name="existing_account" value="1">${nonce()}
+${amount(topUpBalanceUsd)}<button>Top up this existing account and replace its link</button></form>` : "";
+  return html(`${notice}${topUp}<h2>Invite someone</h2><form method="post" action="/admin/approve"><input type="email" name="email" placeholder="Their email" required>${nonce()}
+${amount("20")}<button>Create invite</button></form><h2>People with access</h2>` +
+    people.results.map((u) => `<article><p>${escape(u.email)}: <b>${escape(dollars(u.balance_micro))}</b> balance</p></article>`).join(""));
 }
 
 const PACKAGE = "@spyglass-ai/cli";
@@ -1245,6 +1257,15 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
     return Response.json({ token, email: owner.email });
   }
   if (path === "/admin" || path.startsWith("/admin/")) {
+    // One canonical host for administration too: opening /admin on the
+    // workers.dev hostname (same Worker, same data) lands on
+    // api.spyglass.run, so the page the founder is looking at is never the
+    // reason a link was born on the wrong host. Loopback stays put for
+    // local development. workers.dev itself is NOT disabled: invite links
+    // and tokens already issued there must keep working.
+    if (path === "/admin" && method === "GET" && url.hostname !== "api.spyglass.run" &&
+        !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname))
+      return new Response(null, { status: 308, headers: { location: `${API_ORIGIN}/admin` } });
     const session = env.ADMIN_SECRET ? await sha(`session:${env.ADMIN_SECRET}`) : "";
     const signedIn = session !== "" && (request.headers.get("cookie") ?? "").includes(`spyglass_admin=${session}`);
     if (path === "/admin" && method === "GET") return signedIn ? adminPage(env) : html(LOGIN);
@@ -1264,22 +1285,30 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
       // one issuance and cannot grant twice, while every other rendered
       // form is a separate issuance. A form without a nonce predates this
       // page version; refuse it instead of inventing a ref for it.
-      // Only the per-person form below the list sets existing_account: the
-      // invite form must never silently land on an account that exists.
+      // Only the refusal's deliberate top-up form sets existing_account: the
+      // one invite form must never silently land on an account that exists.
       if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(nonce))
-        return adminPage(env, `<p>That form is out of date, so nothing was granted. Use one of the forms below:</p>`);
+        return adminPage(env, `<p>That form is out of date, so nothing was granted. Use the form below:</p>`);
       let made;
       try {
-        made = await createInvite(env, url.origin, { email, balance_usd: balanceUsd, ref: `beta-${email}-${nonce}`, existing_account: form.get("existing_account") === "1" });
+        made = await createInvite(env, { email, balance_usd: balanceUsd, ref: `beta-${email}-${nonce}`, existing_account: form.get("existing_account") === "1" });
       } catch (error) {
         if (error instanceof Fail && error.code === "account_exists")
-          return adminPage(env, `<p><b>${escape(email)}</b> already has an account, so no new invite was created and nothing was granted. Use a different email for a fresh account, or top up that account on purpose:</p>`, email, String(balanceUsd));
+          return adminPage(env, `<h2>Not a fresh invite — nothing granted</h2><p><b>${escape(email)}</b> already has an account, so no new invite was created and nothing was granted. Inviting this email would NOT be a fresh invite: its balance and job history would carry over and its link would be replaced. Use a different email for a new isolated account, or deliberately top up this existing account:</p>`, email, String(balanceUsd));
         throw error;
       }
+      // The outcome is the headline, not a parenthesis: which account the
+      // money landed on must be unmissable. A replayed form (double click)
+      // says so instead of claiming a second top-up.
+      const headline = made.replayed
+        ? `<h2>Same issuance replayed — nothing granted again</h2>`
+        : made.account_created
+          ? `<h2>NEW account created</h2>`
+          : `<h2>EXISTING account topped up — not a fresh invite; balance and job history carry over</h2>`;
       if (made.link_replaced)
-        return adminPage(env, `<p>Granted: <b>${escape(email)}</b>: ${escape(dollars(made.balance_micro))} balance (${made.account_created ? "new account" : "existing account"}). A newer invite replaced this form's link while granting, so that link no longer works — send the newest link instead. Do not grant again to fix the link.</p>`);
+        return adminPage(env, `${headline}<p><b>${escape(email)}</b>: ${escape(dollars(made.balance_micro))} balance. A newer invite replaced this form's link while granting, so that link no longer works — send the newest link instead. Do not grant again to fix the link.</p>`);
       const mail = `mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent("Your spyglass beta access")}&body=${encodeURIComponent(`You are in. Open your private link:\n${made.link}`)}`;
-      return adminPage(env, `<p>Ready: <b>${escape(email)}</b>: ${escape(dollars(made.balance_micro))} balance (${made.account_created ? "new account" : "existing account"}). ${made.emailed ? "The link was emailed." : `Send them this link (<a href="${escape(mail)}">open in your email app</a>):`}</p><pre>${escape(made.link)}</pre>`);
+      return adminPage(env, `${headline}<p><b>${escape(email)}</b>: ${escape(dollars(made.balance_micro))} balance. ${made.emailed ? "The link was emailed." : `Send them this link (<a href="${escape(mail)}">open in your email app</a>):`}</p><pre>${escape(made.link)}</pre>`);
     }
     throw new Fail(404, "not_found", "Unknown page.");
   }
@@ -1304,7 +1333,7 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
     const input = await body<{ email: string; balance_usd?: number; credits?: number; ref: string; existing_account?: boolean }>(request);
     if (input.credits !== undefined)
       throw new Fail(410, "upgrade_required", "Credits are gone. Send balance_usd in dollars (0 for a link without a grant).");
-    if (path === "/v1/admin/invites") return Response.json(await createInvite(env, url.origin, input));
+    if (path === "/v1/admin/invites") return Response.json(await createInvite(env, input));
     throw new Fail(404, "not_found", "Unknown endpoint.");
   }
 

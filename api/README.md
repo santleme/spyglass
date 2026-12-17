@@ -3,7 +3,13 @@
 Cloudflare Worker with D1 (ledger, jobs) and R2 (temporary files).
 Proprietary: the API and infrastructure are not open source. See ../LICENSING.md
 for the component map.
-Deployed at https://api.spyglass.run. Invites are made at `/admin` (password: `ADMIN_SECRET`).
+Deployed at https://api.spyglass.run — the one canonical host. Invites are made at
+https://api.spyglass.run/admin (password: `ADMIN_SECRET`): one form (email, amount, **Create invite**), a
+read-only list of people with access, and an outcome headline that says **NEW account created** or
+**EXISTING account topped up — not a fresh invite**. The workers.dev hostname reaches this same Worker and
+stays enabled so links and tokens already issued there keep working, but `GET /admin` there redirects to the
+canonical host and new invite links are always minted on `https://api.spyglass.run`, whatever host received
+the issuance. `api/admin.mjs` also defaults to the canonical host (`SPYGLASS_API` overrides it for local dev).
 
 ## Local development and tests
 
@@ -36,10 +42,13 @@ Beta accounts: `POST /v1/admin/invites {email, balance_usd, ref}` returns an inv
 `Authorization: Bearer $ADMIN_SECRET`. An email is an account: without `existing_account: true` an invite only creates a fresh,
 isolated account (`account_created: true` in the response), and a new `ref` for an email that already has an account returns
 `409 account_exists` — it never silently lands on that account's balance and job history or replaces its link. Pass
-`existing_account: true` only for an intentional top-up or link replacement on that account. The `ref` identifies one
+`existing_account: true` only for an intentional top-up or link replacement on that account — on the
+`/admin` page that means the refusal's own **Top up this existing account and replace its link** form, the
+only path there that grants on an existing account; `api/admin.mjs` needs its explicit `--existing` flag. The `ref` identifies one
 issuance: every new issuance needs a new `ref` (`api/admin.mjs` generates one per run and prints it before sending,
 so a lost response can be retried with `--ref <ref>` instead of granting twice; each form on the `/admin` page
-carries its own nonce as its ref, so only resubmitting that same form replays an issuance), and retrying the same active `ref`, email and amount returns the same invite link and does not grant balance
+carries its own nonce as its ref, so only resubmitting that same form replays an issuance, and the result
+page then says the issuance was replayed instead of claiming a second grant), and retrying the same active `ref`, email and amount returns the same invite link (`replayed: true`) and does not grant balance
 twice. Once a newer invite replaces it, retrying the old `ref` returns `409` and never revives the revoked link;
 if the replacement lands while the granting call is still running, that call instead succeeds with
 `link_replaced: true` — the grant stands, its link is already dead, and the newest link is the one to send.

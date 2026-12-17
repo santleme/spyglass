@@ -2,7 +2,8 @@ import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 // Runs against `wrangler dev` with a runner URL that this test controls (see api/README.md).
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
+import { createServer, request as httpRequest } from "node:http";
+import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { after, before, test } from "node:test";
 
@@ -445,10 +446,13 @@ test("the admin page needs the password and a double click grants once", async (
   const cookie = (await post("/admin", { secret: vars.ADMIN_SECRET })).headers.get("set-cookie").split(";")[0];
   // A double click resubmits the same rendered form, nonce included.
   const page = await (await fetch(API + "/admin", { headers: { cookie } })).text();
-  const create = approveForms(page).find((f) => f.label === "Create link");
-  assert.ok(create.fields.nonce, "each rendered form carries its own nonce");
-  await post("/admin/approve", { ...create.fields, email, balance_usd: "7" }, cookie);
+  const create = approveForms(page).find((f) => f.label === "Create invite");
+  assert.ok(create.fields.nonce, "the rendered form carries its own nonce");
+  const first = await (await post("/admin/approve", { ...create.fields, email, balance_usd: "7" }, cookie)).text();
+  assert.match(first, /NEW account created/, "a fresh invite says so in the headline");
+  assert.match(first, /https:\/\/api\.spyglass\.run\/join#inv_[a-f0-9]{32}/, "the link is born on the canonical host");
   const second = await (await post("/admin/approve", { ...create.fields, email, balance_usd: "7" }, cookie)).text();
+  assert.match(second, /Same issuance replayed — nothing granted again/, "a double click does not claim a second grant");
   const invite = second.match(/join#(inv_[a-f0-9]{32})/)[1];
   // Crawlers and agents opening the link must never redeem it.
   for (const method of ["GET", "HEAD"]) {
@@ -477,7 +481,7 @@ test("admin.mjs issues a unique ref per run and retries only with --ref", async 
 
   const first = admin("20");
   assert.equal(first.status, 0, first.stderr);
-  assert.match(first.stdout, /New account/);
+  assert.match(first.stdout, /NEW account created/);
   const firstCode = linkOf(first.stdout);
   assert.ok(firstCode);
 
@@ -494,7 +498,7 @@ test("admin.mjs issues a unique ref per run and retries only with --ref", async 
   // amount, and the replaced link stops working.
   const rotated = admin("0", "--existing");
   assert.equal(rotated.status, 0, rotated.stderr);
-  assert.match(rotated.stdout, /Existing account.*Balance: \$20\.00/);
+  assert.match(rotated.stdout, /EXISTING account topped up — not a fresh invite; balance and job history carry over.*Balance: \$20\.00/);
   const rotatedCode = linkOf(rotated.stdout);
   assert.notEqual(rotatedCode, firstCode);
   assert.equal((await opens(firstCode)).status, 401);
@@ -511,14 +515,15 @@ test("admin.mjs issues a unique ref per run and retries only with --ref", async 
   // Retrying that issuance takes the explicit ref and grants nothing twice.
   const retry = admin("5", "--ref", ref);
   assert.equal(retry.status, 0, retry.stderr);
+  assert.match(retry.stdout, /Same issuance replayed — nothing granted again/);
   assert.equal(linkOf(retry.stdout), toppedCode);
   assert.match(retry.stdout, /Balance: \$25\.00/);
 });
 
-// Regression (PR #122 review): the people list holds only the 100 most
-// recent accounts, so the account_exists notice pointed at an "Add balance"
-// button that might not be on the page. The notice now carries its own
-// top-up form for the email it names.
+// The people list is read-only and holds only the 100 most recent
+// accounts, so the account_exists refusal carries its own deliberate
+// top-up form for the email it names: the way out is always on the page,
+// listed or not.
 test("the account_exists notice offers a top-up even outside the 100 most recent", async () => {
   const email = `old-${run}@example.com`;
   const fillers = Array.from({ length: 101 }, (_, i) =>
@@ -533,8 +538,9 @@ test("the account_exists notice offers a top-up even outside the 100 most recent
     assert.match(refused, new RegExp(`name="email" value="${email}"><input type="hidden" name="existing_account" value="1"`),
       "the notice itself carries the top-up form");
     const topUpForm = approveForms(refused).find((f) => f.fields.email === email && f.fields.existing_account === "1");
+    assert.equal(topUpForm.label, "Top up this existing account and replace its link");
     const topped = await (await post("/admin/approve", { ...topUpForm.fields, balance_usd: "5" }, cookie)).text();
-    assert.match(topped, /existing account/);
+    assert.match(topped, /EXISTING account topped up — not a fresh invite; balance and job history carry over/);
     const invite = topped.match(/join#(inv_[a-f0-9]{32})/)[1];
     const login = await call("/v1/auth/invite", { method: "POST", json: { invite }, headers: { "cf-connecting-ip": `oldjoin${run}` } });
     assert.equal(await balanceMicro(login.data.token), 5_000_000, "only the intentional top-up was granted");
@@ -544,14 +550,18 @@ test("the account_exists notice offers a top-up even outside the 100 most recent
   }
 });
 
-// Regression (PR #122 review): Create link and Add balance derived the same
-// ref from email+minute, so Add balance +$20 at 12:00:10 followed by Create
-// link $20 at 12:00:40 replayed the top-up and handed back the active link
-// instead of refusing. Each rendered form now carries its own nonce as its
-// ref; only resubmitting that same form replays an issuance. The refusal
-// also reset the amount to $20, so typing $0 to resend a link and accepting
-// the offered form granted $20 — it now carries the typed amount.
-test("admin forms are separate issuances, and the refusal keeps the typed amount", async () => {
+// Regression (2026-12-16 incident): the /admin page rendered a twin
+// "Add balance and new link" form for every person next to "Create link",
+// so a top-up on an existing account could be issued by someone who meant
+// a fresh invite, and the result only said "(existing account)" in
+// parentheses. There is now exactly one issuance form, the people list is
+// read-only, granting on an existing account takes the refusal's own
+// explicitly named top-up form, and the outcome is the headline. Each
+// rendered form still carries its own nonce as its ref (PR #122): only
+// resubmitting that same form replays an issuance, and the refusal still
+// carries the typed amount, so resending a link for $0 cannot quietly
+// become a $20 grant.
+test("one invite form, a read-only list, and top-up only through the refusal", async () => {
   const email = `forms-${run}@example.com`, ip = `forms${run}`;
   const cookie = await adminCookie(ip);
   const page = () => fetch(API + "/admin", { headers: { cookie } }).then((r) => r.text());
@@ -560,50 +570,102 @@ test("admin forms are separate issuances, and the refusal keeps the typed amount
   }));
   const balanceOf = async (code) => balanceMicro((await opens(code)).data.token);
 
-  // The account exists with no balance yet, so Add balance is on the page.
-  await call("/v1/admin/invites", { method: "POST", token: vars.ADMIN_SECRET, json: { email, balance_usd: 0, ref: `forms-seed-${run}` } });
-  const rendered = approveForms(await page());
-  const nonces = rendered.map((f) => f.fields.nonce);
-  assert.ok(nonces.every(Boolean) && new Set(nonces).size === nonces.length, "every rendered form has a distinct nonce");
-  const create = rendered.find((f) => f.label === "Create link");
-  const add = rendered.find((f) => f.label.startsWith("Add balance") && f.fields.email === email);
+  // The account exists with $20 and an active link.
+  const seed = await call("/v1/admin/invites", { method: "POST", token: vars.ADMIN_SECRET, json: { email, balance_usd: 20, ref: `forms-seed-${run}` } });
+  const activeCode = seed.data.link.split("#")[1];
 
-  // 12:00:10 — Add balance +$20 from its form.
-  const topped = await (await adminPost({ ...add.fields, balance_usd: "20" }, cookie, ip)).text();
-  const activeCode = topped.match(/join#(inv_[a-f0-9]{32})/)[1];
-  assert.equal(await balanceOf(activeCode), 20_000_000);
+  // Exactly one issuance form on the page, and no existing_account field
+  // anywhere on it: the list names the account but offers no form for it.
+  const renderedPage = await page();
+  const rendered = approveForms(renderedPage);
+  assert.equal(rendered.length, 1, "exactly one issuance form");
+  assert.equal(rendered[0].label, "Create invite");
+  assert.ok(rendered[0].fields.nonce, "the form carries its own nonce");
+  assert.doesNotMatch(renderedPage, /existing_account/, "no top-up form hides in the list");
+  assert.match(renderedPage, new RegExp(`<article><p>${email}:`), "the account is listed read-only");
 
-  // 12:00:40 — Create link $20 for the same email, same minute, from the
-  // form rendered alongside: a new issuance, refused, no link handed back.
-  const refused = await (await adminPost({ ...create.fields, email, balance_usd: "20" }, cookie, ip)).text();
+  // Create invite for the existing email: refused, nothing granted, the
+  // active link untouched, and the refusal says this is not a fresh invite.
+  const refused = await (await adminPost({ ...rendered[0].fields, email, balance_usd: "9" }, cookie, ip)).text();
+  assert.match(refused, /Not a fresh invite — nothing granted/);
   assert.match(refused, /already has an account, so no new invite was created and nothing was granted/);
-  assert.doesNotMatch(refused, /join#inv_/, "the refused Create link returns no active link");
-  assert.equal(await balanceOf(activeCode), 20_000_000, "the refused Create link grants nothing");
-  assert.equal((await opens(activeCode)).status, 200, "the refused Create link does not replace the link");
+  assert.doesNotMatch(refused, /join#inv_/, "the refused invite returns no active link");
+  assert.equal(await balanceOf(activeCode), 20_000_000, "the refused invite grants nothing");
+  assert.equal((await opens(activeCode)).status, 200, "the refused invite does not replace the link");
 
-  // Resubmitting the Add balance form itself replays that one issuance:
-  // same link, no second grant.
-  const replay = await (await adminPost({ ...add.fields, balance_usd: "20" }, cookie, ip)).text();
-  assert.equal(replay.match(/join#(inv_[a-f0-9]{32})/)[1], activeCode);
-  assert.equal(await balanceOf(activeCode), 20_000_000);
+  // The refusal's deliberate top-up carries the typed $9 and is named for
+  // exactly what it does; submitting it grants and replaces the link.
+  const topUp = approveForms(refused).find((f) => f.fields.existing_account === "1");
+  assert.equal(topUp.label, "Top up this existing account and replace its link");
+  assert.equal(topUp.fields.email, email);
+  assert.equal(topUp.fields.balance_usd, "9", "the refusal carries the typed amount");
+  const topped = await (await adminPost(topUp.fields, cookie, ip)).text();
+  assert.match(topped, /EXISTING account topped up — not a fresh invite; balance and job history carry over/);
+  assert.match(topped, /https:\/\/api\.spyglass\.run\/join#inv_[a-f0-9]{32}/, "the replacement link is canonical");
+  const toppedCode = topped.match(/join#(inv_[a-f0-9]{32})/)[1];
+  assert.notEqual(toppedCode, activeCode);
+  assert.equal(await balanceOf(toppedCode), 29_000_000, "only the deliberate top-up was granted");
+  assert.equal((await opens(activeCode)).status, 401, "the top-up replaced the link");
+
+  // Resubmitting that same top-up form replays the one issuance: same
+  // link, no second grant, and the headline says so.
+  const replay = await (await adminPost(topUp.fields, cookie, ip)).text();
+  assert.match(replay, /Same issuance replayed — nothing granted again/);
+  assert.equal(replay.match(/join#(inv_[a-f0-9]{32})/)[1], toppedCode);
+  assert.equal(await balanceOf(toppedCode), 29_000_000);
 
   // Typing $0 to resend the link: the refusal's offered form carries $0,
   // and submitting it as rendered grants nothing.
-  const freshCreate = approveForms(await page()).find((f) => f.label === "Create link");
+  const freshCreate = approveForms(await page()).find((f) => f.label === "Create invite");
   const refusedZero = await (await adminPost({ ...freshCreate.fields, email, balance_usd: "0" }, cookie, ip)).text();
   const offered = approveForms(refusedZero).find((f) => f.fields.email === email && f.fields.existing_account === "1");
   assert.equal(offered.fields.balance_usd, "0", "the refusal carries the typed amount, not $20");
   const resent = await (await adminPost(offered.fields, cookie, ip)).text();
   const resentCode = resent.match(/join#(inv_[a-f0-9]{32})/)[1];
-  assert.notEqual(resentCode, activeCode);
-  assert.equal(await balanceOf(resentCode), 20_000_000, "resending the link for $0 grants nothing");
-  assert.equal((await opens(activeCode)).status, 401, "the resent link replaces the old one");
+  assert.notEqual(resentCode, toppedCode);
+  assert.equal(await balanceOf(resentCode), 29_000_000, "resending the link for $0 grants nothing");
+  assert.equal((await opens(toppedCode)).status, 401, "the resent link replaces the old one");
 
   // A form without a nonce (rendered before this page version) grants
   // nothing instead of getting an invented ref.
   const stale = await (await adminPost({ email: `stale-${run}@example.com`, balance_usd: "20" }, cookie, ip)).text();
   assert.match(stale, /out of date, so nothing was granted/);
   assert.doesNotMatch(stale, /join#inv_/);
+});
+
+// Regression (2026-12-16 incident): the invite link inherited the origin
+// that received the issuance, so issuing from the workers.dev hostname
+// (same Worker, same data) minted a workers.dev link. Links are now
+// always born on https://api.spyglass.run, /admin on any other
+// non-loopback host redirects there, and admin.mjs defaults there too.
+// workers.dev stays enabled for links and tokens already issued on it.
+test("invite links and /admin live on the canonical host, whatever host was asked", async () => {
+  const viaWorkersDev = (path, { method = "GET", headers = {}, body } = {}) => new Promise((resolve, reject) => {
+    const req = httpRequest({ host: "127.0.0.1", port: 8787, path, method, headers: { host: "api.spyglass-ai.workers.dev", ...headers } },
+      (res) => { let text = ""; res.on("data", (c) => (text += c)); res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, text })); });
+    req.on("error", reject);
+    req.end(body);
+  });
+
+  const admin = await viaWorkersDev("/admin");
+  assert.equal(admin.status, 308, "GET /admin on workers.dev redirects");
+  assert.equal(admin.headers.location, "https://api.spyglass.run/admin");
+
+  const email = `canonical-${run}@example.com`;
+  const issued = await viaWorkersDev("/v1/admin/invites", {
+    method: "POST",
+    headers: { authorization: `Bearer ${vars.ADMIN_SECRET}`, "content-type": "application/json" },
+    body: JSON.stringify({ email, balance_usd: 20, ref: `canonical-${run}` }),
+  });
+  assert.equal(issued.status, 200, issued.text);
+  const data = JSON.parse(issued.text);
+  assert.equal(data.account_created, true);
+  assert.match(data.link, /^https:\/\/api\.spyglass\.run\/join#inv_[a-f0-9]{32}$/,
+    "issuing via workers.dev still mints the canonical link");
+
+  const cli = readFileSync(fileURLToPath(new URL("../admin.mjs", import.meta.url)), "utf8");
+  assert.match(cli, /SPYGLASS_API \?\? "https:\/\/api\.spyglass\.run"/, "admin.mjs defaults to the canonical host");
+  assert.doesNotMatch(cli, /127\.0\.0\.1/, "admin.mjs no longer defaults to a local server");
 });
 
 // Regression (PR #122 review): admin.mjs printed the ref only after the
