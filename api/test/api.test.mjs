@@ -1192,6 +1192,56 @@ test("concurrent invites with different refs and the same email create two isola
   }
 });
 
+// Review (PR #127): the two actions must not blur through the ref. A
+// top-up's ref replayed as an invite once answered 200 with the existing
+// account's balance and working link; an invite's ref replayed as a
+// top-up is the same confusion in reverse. Both are 409, grant nothing,
+// create nothing, and leave the original link working. Amounts are
+// strict too: only an invite may omit balance_usd (the beta grant), and
+// null/string/boolean amounts never coerce into a grant.
+test("one action's ref cannot be replayed through the other, and amounts are strict", async () => {
+  const email = `cross-${run}@example.com`;
+  const first = (await issue(email, `cross-inv-${run}`, 20)).data;
+  const topped = (await topUp(first.user_id, `cross-top-${run}`, 5)).data;
+  assert.equal(topped.balance_micro, 25_000_000);
+
+  const inviteWithTopupRef = await issue(email, `cross-top-${run}`, 5);
+  assert.equal(inviteWithTopupRef.status, 409, JSON.stringify(inviteWithTopupRef.data));
+  assert.equal(inviteWithTopupRef.data.link, undefined, "no existing account's link is handed back");
+  const topupWithInviteRef = await topUp(first.user_id, `cross-inv-${run}`, 20);
+  assert.equal(topupWithInviteRef.status, 409, JSON.stringify(topupWithInviteRef.data));
+  assert.equal(await opens(topped.link), 200, "the original link still works");
+  assert.deepEqual(sqlQuery(`SELECT COUNT(*) AS n FROM users WHERE email = '${email}'`), [{ n: 1 }],
+    "the cross-action replay created no account");
+  assert.deepEqual(sqlQuery(`SELECT COUNT(*) AS n FROM ledger WHERE user_id = '${first.user_id}' AND kind = 'adjustment'`), [{ n: 2 }],
+    "and granted nothing again");
+
+  // Concurrent cross-action calls with one ref: exactly one grant lands.
+  const raceRef = `cross-race-${run}`;
+  const raced = await Promise.all([issue(email, raceRef, 3), topUp(first.user_id, raceRef, 3)]);
+  assert.deepEqual(raced.map((r) => r.status).sort(), [200, 409]);
+  assert.deepEqual(sqlQuery(`SELECT COUNT(*) AS n FROM ledger WHERE ref = '${raceRef}' AND kind = 'adjustment'`), [{ n: 1 }]);
+
+  // Cross-action fields are refused, never silently ignored.
+  const inviteWithUserId = await call("/v1/admin/invites", { method: "POST", token: vars.ADMIN_SECRET,
+    json: { email, user_id: first.user_id, balance_usd: 1, ref: `cross-uid-${run}` } });
+  assert.equal(inviteWithUserId.status, 400);
+  const topupWithEmail = await call("/v1/admin/top-ups", { method: "POST", token: vars.ADMIN_SECRET,
+    json: { user_id: first.user_id, email, balance_usd: 1, ref: `cross-email-${run}` } });
+  assert.equal(topupWithEmail.status, 400);
+
+  // A top-up must spell its amount out; a present amount must be a number.
+  const omitted = await call("/v1/admin/top-ups", { method: "POST", token: vars.ADMIN_SECRET,
+    json: { user_id: first.user_id, ref: `cross-omit-${run}` } });
+  assert.equal(omitted.status, 400, "a top-up without balance_usd grants no silent default");
+  for (const [name, balance_usd] of [["null", null], ["string", "7"], ["boolean", true]]) {
+    const bad = await call("/v1/admin/invites", { method: "POST", token: vars.ADMIN_SECRET,
+      json: { email: `cross-${name}-${run}@example.com`, balance_usd, ref: `cross-${name}-${run}` } });
+    assert.equal(bad.status, 400, `balance_usd ${name} is refused, not coerced`);
+    assert.deepEqual(sqlQuery(`SELECT COUNT(*) AS n FROM ledger WHERE ref = 'cross-${name}-${run}'`), [{ n: 0 }]);
+  }
+});
+
 // Regression (PR #122 review): the user row was inserted before the batch,
 // so a batch failure left an account with no balance and no link behind.
 // The account is created inside the batch: a failure leaves no trace and

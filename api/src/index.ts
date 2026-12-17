@@ -957,31 +957,43 @@ const safePath = (path: string) => /^[\w.\- ]+(\/[\w.\- ]+)?$/.test(path) && !pa
  *  same payload deterministically returns the same link and grant (a
  *  double click or a retry after a lost response grants nothing twice and
  *  creates no second account), while every deliberate new issuance needs
- *  a new ref. Reusing a ref with a different payload is a 409. */
+ *  a new ref. Reusing a ref with a different payload is a 409, and so is
+ *  replaying one action's ref through the other: an invite never answers
+ *  with an existing account just because it was handed a top-up's ref. */
 async function issueGrant(env: Env, mode: "invite" | "topup",
     input: { email?: string | null; user_id?: string; balance_usd?: number; ref: string }) {
-  const grantMicro = Math.round((input.balance_usd ?? usd(PRICING.beta_grant_micro)) * 1_000_000);
+  // Only an invite may omit the amount (the US$20 beta grant). A top-up
+  // grants on an account that already exists, so its amount must be
+  // spelled out — and in both actions a present amount must be a number:
+  // null, a string or a boolean must never coerce into a grant.
+  const grantMicro = Math.round((input.balance_usd === undefined && mode === "invite"
+    ? usd(PRICING.beta_grant_micro) : input.balance_usd as number) * 1_000_000);
   const label = typeof input.email === "string" ? input.email.trim().toLowerCase() || null : null;
   const bad = mode === "invite"
     ? "Need an optional valid email label, a balance_usd amount and a 1-200 character unique ref."
     : "Need the user_id of an existing account, a balance_usd amount and a 1-200 character unique ref.";
-  if (!Number.isInteger(grantMicro) || grantMicro < 0 || grantMicro > 1_000_000_000 ||
+  if (typeof input.balance_usd !== "number" && !(mode === "invite" && input.balance_usd === undefined) ||
+      !Number.isInteger(grantMicro) || grantMicro < 0 || grantMicro > 1_000_000_000 ||
       typeof input.ref !== "string" || !input.ref.trim() || input.ref.length > 200 || /[\x00-\x1f\x7f]/.test(input.ref) ||
       (input.email !== undefined && input.email !== null && typeof input.email !== "string") ||
-      (mode === "invite" && label !== null && !/^[^\s@<>"']+@[^\s@<>"']+\.[^\s@<>"']+$/.test(label)) ||
+      (mode === "invite" && label !== null && (label.length > 254 || !/^[^\s@<>"']+@[^\s@<>"']+\.[^\s@<>"']+$/.test(label))) ||
       (mode === "topup" && (typeof input.user_id !== "string" || !/^usr_\w+$/.test(input.user_id))))
     throw new Fail(400, "bad_invite", bad);
 
   // A keyed derivation lets retries reproduce the original private link
-  // without storing its bearer secret. The material is the issuance ref
-  // alone: the email label is not part of an account's identity, so two
-  // accounts sharing a label still get different links from their
-  // different refs. INVITE_SECRET keeps links reproducible when the admin
-  // password changes; without it, the password is the key. Issuances from
-  // before the label stopped being identity derived the link from
-  // "email\nref"; a retry of one of those still reproduces its link via
-  // the legacy candidate below, so links already sent keep working and
-  // their retries keep answering instead of erroring after the upgrade.
+  // without storing its bearer secret. The material is the action and the
+  // issuance ref: the email label is not part of an account's identity,
+  // so two accounts sharing a label still get different links from their
+  // different refs, and the action in the material means one action's
+  // ref can never rebuild the other action's link — replaying a top-up
+  // ref as an invite (or the reverse) is a 409, never an answer carrying
+  // an existing account's balance and working link. INVITE_SECRET keeps
+  // links reproducible when the admin password changes; without it, the
+  // password is the key. Issuances from before the label stopped being
+  // identity derived the link from "email\nref"; a retry of one of those
+  // still reproduces its link via the legacy candidate below, so links
+  // already sent keep working and their retries keep answering instead
+  // of erroring after the upgrade.
   const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(env.INVITE_SECRET || env.ADMIN_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const derive = async (material: string) =>
     `inv_${[...new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(material)))].map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 32)}`;
@@ -996,7 +1008,7 @@ async function issueGrant(env: Env, mode: "invite" | "topup",
 
   // A retry succeeds only if the code it rebuilds is the one that still
   // works. It never turns an old link back on.
-  let invite = await derive(`invite\n${input.ref}`);
+  let invite = await derive(`${mode}\n${input.ref}`);
   if (prior) {
     const candidates = [invite, ...(prior.email ? [await derive(`${prior.email}\n${input.ref}`)] : [])];
     const active = (await Promise.all(candidates.map(async (code) => (await sha(code)) === prior.invite_hash ? code : null)))
@@ -1004,7 +1016,7 @@ async function issueGrant(env: Env, mode: "invite" | "topup",
     if (!active) {
       const replace = `To send a new link without granting again, top up account ${prior.id} with balance_usd 0 and a new ref (node api/admin.mjs topup ${prior.id} 0).`;
       if (prior.invite_ref === input.ref)
-        throw new Fail(409, "invite_unreproducible", `This link cannot be rebuilt because the signing secret changed. The link already sent still works. ${replace}`);
+        throw new Fail(409, "invite_unreproducible", `This link cannot be rebuilt from this ref (the signing secret changed, or the ref was issued by the other action). The link already sent still works. ${replace}`);
       if (prior.invite_ref === null)
         throw new Fail(409, "invite_legacy", `This ref is from an older version and its link cannot be shown again. ${replace}`);
       throw new Fail(409, "invite_revoked", "This invite was replaced and cannot be reissued. Create a new invite with a new ref.");
@@ -1052,7 +1064,7 @@ async function issueGrant(env: Env, mode: "invite" | "topup",
   let linkReplaced = false;
   if (granted.invite_hash !== inviteHash) {
     if (granted.invite_ref === input.ref)
-      throw new Fail(409, "invite_unreproducible", "This link cannot be rebuilt because the signing secret changed. The link already sent still works.");
+      throw new Fail(409, "invite_unreproducible", "This link cannot be rebuilt from this ref (the signing secret changed, or the ref was issued by the other action). The link already sent still works.");
     linkReplaced = true;
   }
   const accountCreated = mode === "invite" && issuedHere;
@@ -1364,9 +1376,19 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
       // separate named top-up action below, addressed by user_id.
       if (input.existing_account)
         throw new Fail(400, "bad_invite", "existing_account is gone: an invite always creates a new isolated account. To grant on an existing account, POST /v1/admin/top-ups with its user_id (node api/admin.mjs topup <user_id> <amount>).");
+      // A user_id on an invite would be silently ignored while a new
+      // account is created; refuse it so the two actions never blur.
+      if (input.user_id !== undefined)
+        throw new Fail(400, "bad_invite", "An invite takes no user_id: it always creates a new isolated account. To grant on an existing account, POST /v1/admin/top-ups with its user_id (node api/admin.mjs topup <user_id> <amount>).");
       return Response.json(await issueGrant(env, "invite", input));
     }
-    if (path === "/v1/admin/top-ups") return Response.json(await issueGrant(env, "topup", input));
+    if (path === "/v1/admin/top-ups") {
+      // A top-up is addressed by user_id alone; an email label on it
+      // would be silently ignored while money lands by id.
+      if (input.email !== undefined || input.existing_account !== undefined)
+        throw new Fail(400, "bad_invite", "A top-up takes no email label: it grants on exactly the account its user_id names. To create a new isolated account instead, POST /v1/admin/invites.");
+      return Response.json(await issueGrant(env, "topup", input));
+    }
     throw new Fail(404, "not_found", "Unknown endpoint.");
   }
 

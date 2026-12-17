@@ -11,6 +11,10 @@
 -- Apply once, gated on users.email still being NOT NULL (the deploy
 -- workflow and scripts/db-local.mjs check pragma_table_info). Running it
 -- again is harmless: it rebuilds the same shape and copies the same rows.
+-- It is also resumable after a partial run that left users_email_label
+-- behind beside the old users: the copy refreshes every row from users
+-- (the source of truth until the rename), so a stale partial copy can
+-- neither block the re-run nor revive a replaced invite hash.
 -- Rollback: before any duplicate/null-label account exists, the reverse
 -- rebuild (email TEXT UNIQUE NOT NULL) restores the old shape exactly.
 -- Once such accounts exist there is no lossless rollback to the old
@@ -21,8 +25,8 @@
 -- stays on the new code. Deploy order is therefore migration first, then
 -- the Worker, in the same workflow run; in the brief window between
 -- them the old Worker serves everything except new invite issuance.
-CREATE TABLE users_email_label (id TEXT PRIMARY KEY, email TEXT, invite_hash TEXT, invite_ref TEXT, created_at INTEGER NOT NULL);
-INSERT INTO users_email_label (id, email, invite_hash, invite_ref, created_at)
+CREATE TABLE IF NOT EXISTS users_email_label (id TEXT PRIMARY KEY, email TEXT, invite_hash TEXT, invite_ref TEXT, created_at INTEGER NOT NULL);
+INSERT OR REPLACE INTO users_email_label (id, email, invite_hash, invite_ref, created_at)
   SELECT id, email, invite_hash, invite_ref, created_at FROM users;
 DROP TABLE users;
 ALTER TABLE users_email_label RENAME TO users;

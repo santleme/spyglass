@@ -61,6 +61,30 @@ print(json.dumps({"rows": rows, "email_notnull": [c[3] for c in info if c[1] == 
   assert.equal(report.email_notnull, 0);
 });
 
+test("0009 resumes after a partial run that left the copy table behind", () => {
+  const report = runPython(`
+import json, sqlite3
+db = sqlite3.connect(":memory:")
+db.executescript("""
+CREATE TABLE users (id TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, invite_hash TEXT, invite_ref TEXT, created_at INTEGER NOT NULL);
+INSERT INTO users VALUES ('usr_old', 'a@example.com', 'hashcurrent', 'refcurrent', 111);
+""")
+# A previous run died after creating and filling the copy table, and the
+# copy is stale: the account's link was replaced in users since.
+db.executescript("""
+CREATE TABLE users_email_label (id TEXT PRIMARY KEY, email TEXT, invite_hash TEXT, invite_ref TEXT, created_at INTEGER NOT NULL);
+INSERT INTO users_email_label VALUES ('usr_old', 'a@example.com', 'hashstale', 'refstale', 111);
+""")
+db.executescript(${JSON.stringify(migration)})
+rows = db.execute("SELECT id, email, invite_hash, invite_ref FROM users").fetchall()
+tables = [r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")]
+print(json.dumps({"rows": rows, "tables": tables}))
+`);
+  assert.deepEqual(report.rows, [["usr_old", "a@example.com", "hashcurrent", "refcurrent"]],
+    "the resumed copy is refreshed from users, never the stale partial copy");
+  assert.deepEqual(report.tables, ["users"]);
+});
+
 test("a fresh database from schema.sql already has the label shape", () => {
   const report = runPython(`
 import json, sqlite3

@@ -68,9 +68,12 @@ payload returns the same invite link (`replayed: true`) without granting again. 
 replaces an account's link, retrying the replaced `ref` returns `409` and never revives the old
 link; if the replacement lands while the granting call is still running, that call instead
 succeeds with `link_replaced: true` — the grant stands, its link is already dead, and the newest
-link is the one to send. Reusing a `ref` with different details also returns `409`. Links are
-signed with `INVITE_SECRET`, or with `ADMIN_SECRET` when it is not set, and derived from the ref
-alone; retries of issuances from before the email became a label still reproduce their original
+link is the one to send. Reusing a `ref` with different details also returns `409`, and so does
+replaying one action's `ref` through the other action. A top-up must spell out its
+`balance_usd` (only an invite may omit it, for the US$20 beta grant), and a present amount must
+be a JSON number. Links are
+signed with `INVITE_SECRET`, or with `ADMIN_SECRET` when it is not set, and derived from the
+action and the ref; retries of issuances from before the email became a label still reproduce their original
 link. If the key changed, or the ref is from before links were reproducible, a retry returns
 `409`; send a new link with a `balance_usd` 0 top-up on that `user_id`. Money is integer
 microdollars in the ledger (`src/pricing.ts` is the single source of truth: video US$6/hour at
