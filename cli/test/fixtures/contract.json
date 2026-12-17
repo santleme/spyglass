@@ -36,7 +36,7 @@
   },
   "noMaxCost": {
     "code": 2,
-    "stdout": "{\"error\":{\"code\":\"max_cost_required\",\"message\":\"--max-cost is required in JSON and non-interactive mode. Estimate first, then pass the authorized cap.\"}}\n",
+    "stdout": "{\"error\":{\"code\":\"max_cost_required\",\"message\":\"--max-cost is required in JSON and non-interactive mode. Estimate first, then pass the authorized cap.\",\"hint\":\"Without a terminal to confirm in, the cap must be explicit. Nothing was charged.\",\"next\":\"spyglass estimate <input> --objects <list>\"}}\n",
     "stderr": ""
   },
   "badNumber": {

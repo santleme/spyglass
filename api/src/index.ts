@@ -37,12 +37,47 @@ export interface Env {
 // issued there keep working), but a new link must not be born on it just
 // because the admin page was opened there.
 const API_ORIGIN = "https://api.spyglass.run";
+// A hosted job may produce at most this many frames; the engine bound it with a
+// 15-minute runner timeout (engine/modal_app.py) and no retries, so a bigger
+// job could not finish and would be billed for work thrown away. The local
+// engine accepts more (engine/spyglass_engine/pipeline.py MAX_FRAMES = 5000)
+// because a local run has no wall clock and no one else's capacity to respect.
+// The numbers differ on purpose: this one governs what the API promises and
+// prices, that one only rejects absurd local input. Do not "reconcile" them.
 const LIMITS = { files: 200, fileBytes: 2 * 1024 ** 3, jobBytes: 2 * 1024 ** 3, partBytes: 50 * 1024 ** 2, frames: 2000, concepts: 10, activeJobs: 4, perMinute: 600, resultFilesPerMinute: 5000, discoverFrames: 20, includedDiscoverPerDay: 10 };
 const FORMATS = ["coco", "yolo", "yolo-seg"];
 /** Included-discovery executions per account per day; server-configurable. */
 const includedDiscoverPerDay = (env: Env) => {
   const configured = Number(env.INCLUDED_DISCOVER_PER_DAY);
   return Number.isSafeInteger(configured) && configured >= 0 ? configured : LIMITS.includedDiscoverPerDay;
+};
+/** Unit caps, in produced frames/images, from [vars].
+ *
+ *  A missing or malformed value used to reach the reservation as NaN, and
+ *  NaN compares as NULL in SQLite: every `WHERE` in the atomic reservation
+ *  became false, so job creation failed closed with the generic
+ *  limit_reached message and nothing anywhere said why. An empty string was
+ *  worse — Number("") is 0, a cap of zero. Both now fall back to the
+ *  documented wrangler.toml value and say so once per isolate, which is the
+ *  same treatment INCLUDED_DISCOVER_PER_DAY above already gets. */
+const UNIT_CAPS = {
+  daily: { env: "DAILY_UNIT_CAP", fallback: 10_000 },
+  monthly: { env: "MONTHLY_UNIT_CAP", fallback: 20_000 },
+  globalDaily: { env: "GLOBAL_DAILY_UNIT_CAP", fallback: 50_000 },
+  globalMonthly: { env: "GLOBAL_MONTHLY_UNIT_CAP", fallback: 500_000 },
+} as const;
+const warnedCaps = new Set<string>();
+const unitCap = (name: keyof typeof UNIT_CAPS, value: string | undefined) => {
+  // Zero is a deliberate kill switch and stays honoured; empty is not zero,
+  // it is a var someone blanked, and Number("") === 0 would hide that.
+  const configured = value?.trim() ? Number(value) : NaN;
+  if (Number.isSafeInteger(configured) && configured >= 0) return configured;
+  const { env: variable, fallback } = UNIT_CAPS[name];
+  if (!warnedCaps.has(variable)) {
+    warnedCaps.add(variable);
+    console.error(`Invalid ${variable} (${JSON.stringify(value)}): using ${fallback}. Check the [vars] in wrangler.toml.`);
+  }
+  return fallback;
 };
 const VIDEO = /\.(mp4|mov|mkv|webm|avi)$/i;
 const MEDIA = /\.(jpe?g|png|webp|bmp|mp4|mov|mkv|webm|avi)$/i;
@@ -212,6 +247,17 @@ const id = (prefix: string) => `${prefix}_${crypto.randomUUID().replaceAll("-", 
 const sha = async (value: string) =>
   [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)))].map((b) => b.toString(16).padStart(2, "0")).join("");
 const bearer = (request: Request) => request.headers.get("authorization")?.replace(/^Bearer /, "") ?? "";
+/** One named cookie, parsed as the list of `name=value` pairs it is.
+ *  Substring-matching the raw header (what the admin session check used to
+ *  do) accepts any cookie whose *value* happens to contain `name=secret`, so
+ *  the match must be on the pair's own name, exactly. */
+function cookie(request: Request, name: string): string | null {
+  for (const part of (request.headers.get("cookie") ?? "").split(";")) {
+    const at = part.indexOf("=");
+    if (at > 0 && part.slice(0, at).trim() === name) return part.slice(at + 1).trim();
+  }
+  return null;
+}
 const body = async <T>(request: Request): Promise<T> => {
   const value = await request.json().catch(() => null);
   if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Fail(400, "bad_json", "Body must be a JSON object.");
@@ -1293,7 +1339,7 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
         !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname))
       return new Response(null, { status: 308, headers: { location: `${API_ORIGIN}/admin` } });
     const session = env.ADMIN_SECRET ? await sha(`session:${env.ADMIN_SECRET}`) : "";
-    const signedIn = session !== "" && (request.headers.get("cookie") ?? "").includes(`spyglass_admin=${session}`);
+    const signedIn = session !== "" && cookie(request, "spyglass_admin") === session;
     if (path === "/admin" && method === "GET") return signedIn ? adminPage(env) : html(LOGIN);
     if (method !== "POST") throw new Fail(404, "not_found", "Unknown page.");
     const form = await request.formData();
@@ -1463,20 +1509,19 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
         // finish on completion regardless, so an empty auto/agent-guided
         // run nets $0 end to end.
         // A job reserved in historical credits settles in credits as before.
-        const config2 = config;
-        const emptyDataset = config2.kind === "annotate" && result.report.objects === 0;
+        const emptyDataset = config.kind === "annotate" && result.report.objects === 0;
         const spent = emptyDataset ? 0
           : job.unit !== "micro_usd"
-          ? (config2.kind === "discover"
+          ? (config.kind === "discover"
               // Historical tariff: 10 credits per sampled frame. New reports
               // carry sampled_frames; pre-migration reports already folded
               // the x10 into images.
               ? (result.report.sampled_frames !== undefined ? result.report.sampled_frames * 10 : result.report.images)
               : result.report.images)
-          : config2.kind === "discover"
+          : config.kind === "discover"
             ? ((result.report.concepts?.length ?? 0) > 0 ? PRICING.discover_standalone_micro : 0)
-          : producedMicro(config2, result.report, job.reserved);
-        const producedUnits = config2.kind === "discover" ? (result.report.sampled_frames ?? config2.frames) : result.report.images;
+          : producedMicro(config, result.report, job.reserved);
+        const producedUnits = config.kind === "discover" ? (result.report.sampled_frames ?? config.frames) : result.report.images;
         await finish(env, job, "completed", spent, { report: JSON.stringify(result.report), units: producedUnits });
       }
       else {
@@ -1678,7 +1723,7 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
        AND (SELECT COUNT(*) FROM ledger r WHERE r.user_id = ?1 AND r.kind = 'reservation' AND NOT EXISTS (SELECT 1 FROM ledger c WHERE c.ref = r.ref AND c.kind = 'capture')) < ?9
        AND NOT ${laterAttempt("?1", "?10", "?11")} AND NOT ${linkTaken("?1", "?15", "?16")}
        AND (?15 IS NULL OR EXISTS (SELECT 1 FROM jobs d WHERE d.id = ?15 AND d.user_id = ?1 AND d.state = 'completed' AND d.purged_at IS NULL AND d.created_at > ?19 AND json_extract(d.config, '$.kind') = 'discover')) ${includedToday}`)
-      .bind(me.id, costMicro, jobId, at, at - 86400, Number(env.DAILY_UNIT_CAP), at - 30 * 86400, Number(env.MONTHLY_UNIT_CAP), LIMITS.activeJobs, seq.base, seq.attempt, at - 86400, includedDiscoverPerDay(env), units, linkId, refundRef, Number(env.GLOBAL_DAILY_UNIT_CAP ?? 50000), Number(env.GLOBAL_MONTHLY_UNIT_CAP ?? 500000), at - RETENTION);
+      .bind(me.id, costMicro, jobId, at, at - 86400, unitCap("daily", env.DAILY_UNIT_CAP), at - 30 * 86400, unitCap("monthly", env.MONTHLY_UNIT_CAP), LIMITS.activeJobs, seq.base, seq.attempt, at - 86400, includedDiscoverPerDay(env), units, linkId, refundRef, unitCap("globalDaily", env.GLOBAL_DAILY_UNIT_CAP), unitCap("globalMonthly", env.GLOBAL_MONTHLY_UNIT_CAP), at - RETENTION);
     // Both or neither: a batch is one transaction. A repeated key fails the insert and rolls the reservation back.
     // A discovery-linked annotate is only inserted while the discovery is
     // still inside its 24-hour authorisation window and unscrubbed, in the
@@ -1709,7 +1754,8 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
       if (linkId && !await env.DB.prepare("SELECT 1 AS x FROM jobs WHERE id = ? AND user_id = ? AND state = 'completed' AND purged_at IS NULL AND created_at > ?")
           .bind(linkId, me.id, now() - RETENTION).first())
         throw new Fail(400, "bad_discovery_link", "That discovery expired before the annotate job was accepted. Run discovery again.");
-      if ((await balance(env, me.id)) < costMicro) throw new Fail(402, "insufficient_balance", `Needs ${dollarsCeil(costMicro)}; balance is ${dollarsFloor(await balance(env, me.id))}.`);
+      const available = await balance(env, me.id);
+      if (available < costMicro) throw new Fail(402, "insufficient_balance", `Needs ${dollarsCeil(costMicro)}; balance is ${dollarsFloor(available)}.`);
       // The atomic reservation above does not say which limit refused it.
       // Re-read each limit predicate once, after the fact, to name the cause
       // for the client. This read decides nothing (the reservation already
@@ -1733,8 +1779,8 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
                   AND (json_extract(j.config, '$.included') = 1
                        OR j.state IN ('uploading', 'queued', 'processing')
                        OR COALESCE(json_array_length(json_extract(j.report, '$.concepts')), 1) = 0)) >= ?11) AS discovery_quota`)
-        .bind(me.id, units, at - 86400, Number(env.DAILY_UNIT_CAP), at - 30 * 86400, Number(env.MONTHLY_UNIT_CAP),
-          Number(env.GLOBAL_DAILY_UNIT_CAP ?? 50000), Number(env.GLOBAL_MONTHLY_UNIT_CAP ?? 500000),
+        .bind(me.id, units, at - 86400, unitCap("daily", env.DAILY_UNIT_CAP), at - 30 * 86400, unitCap("monthly", env.MONTHLY_UNIT_CAP),
+          unitCap("globalDaily", env.GLOBAL_DAILY_UNIT_CAP), unitCap("globalMonthly", env.GLOBAL_MONTHLY_UNIT_CAP),
           LIMITS.activeJobs, at - 86400, includedDiscoverPerDay(env), config.kind)
         .first<{ daily_cap: number; monthly_cap: number; global_daily: number; global_monthly: number; active_jobs: number; discovery_quota: number }>();
       // Longest-clearing limit first: it is the one that decides when a
@@ -1986,12 +2032,20 @@ export default {
     }
   },
   async scheduled(_event, env) {
-    // The pre-filter must reach the shortest limit reconcile enforces
-    // (discover queue, 30 min), or the sweep would miss those jobs and only
-    // a read would time them out. reconcile applies the exact per-state,
-    // per-kind limit to each candidate.
-    const stuck = await env.DB.prepare("SELECT * FROM jobs WHERE state IN ('uploading','queued','processing') AND updated_at < ?")
-      .bind(now() - Math.min(STUCK, DISCOVER_QUEUE_LIMIT, ANNOTATE_QUEUE_LIMIT, PROCESSING_LIMIT)).all<Job>();
+    // Per-state thresholds, matching reconcile exactly: one shared minimum
+    // would fill the hundred slots with not-yet-stuck processing jobs and
+    // delay genuinely stuck discover jobs behind them tick after tick.
+    const stuck = await env.DB.prepare(`SELECT * FROM jobs WHERE
+        (state = 'uploading' AND updated_at < ?)
+        OR (state = 'processing' AND updated_at < ?)
+        OR (state = 'queued' AND updated_at < CASE WHEN json_extract(config, '$.kind') = 'discover' THEN ? ELSE ? END)
+      ORDER BY updated_at LIMIT 100`)
+      .bind(now() - STUCK, now() - PROCESSING_LIMIT, now() - DISCOVER_QUEUE_LIMIT, now() - ANNOTATE_QUEUE_LIMIT).all<Job>();
+    // Bounded like every other sweep below: after an outage this query would
+    // otherwise return every stale job at once and run one DB.batch() per row
+    // inside a CPU-limited cron invocation, which times out mid-way and leaves
+    // nothing recorded about what it reached. Oldest first, a hundred per tick,
+    // so a backlog drains steadily instead of failing repeatedly.
     for (const job of stuck.results) await reconcile(env, job);
     const stranded = await env.DB.prepare("SELECT DISTINCT m.job_id AS id FROM multipart_uploads m JOIN jobs j ON j.id = m.job_id WHERE j.state IN ('completed','failed','cancelled') OR (j.state IN ('uploading','processing') AND j.updated_at < ?) OR (j.state = 'queued' AND j.updated_at < CASE WHEN json_extract(j.config, '$.kind') = 'discover' THEN ? ELSE ? END) LIMIT 100")
       .bind(now() - STUCK, now() - DISCOVER_QUEUE_LIMIT, now() - ANNOTATE_QUEUE_LIMIT).all<{ id: string }>();

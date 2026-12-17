@@ -474,6 +474,24 @@ test("the admin page needs the password and a double click grants once", async (
   assert.equal(await balanceMicro(login.data.token), 7_000_000);
 });
 
+// The session is a cookie, so it is matched as one: on the pair's own name and
+// against the whole value. Substring-matching the raw header (what the check
+// used to do) accepted any cookie whose value merely contained
+// "spyglass_admin=<secret>", which is one careless cookie write away from an
+// authentication bypass.
+test("the admin session is matched as a cookie, not as a substring of the header", async () => {
+  const ip = `cookie${run}`;
+  const signedIn = await adminCookie(ip);
+  const session = signedIn.split("=")[1];
+  const page = async (cookie) => (await fetch(API + "/admin", { headers: { "cf-connecting-ip": ip, cookie } })).text();
+  assert.match(await page(signedIn), /Invite someone/, "the issued cookie signs in");
+  assert.match(await page(`other=spyglass_admin=${session}`), /Admin password/,
+    "the session embedded in a different cookie's value must not sign in");
+  assert.match(await page(`notspyglass_admin=${session}`), /Admin password/,
+    "a similar cookie name is not the session cookie");
+  assert.match(await page(`spyglass_admin=${session}x`), /Admin password/, "the value is compared exactly");
+});
+
 // admin.mjs: one command. A new email creates the account; the same email
 // again grants on it, headlined EXISTING. Each run is a new issuance with
 // a unique ref; only an explicit --ref retries one.

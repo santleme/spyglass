@@ -144,7 +144,19 @@ def _execute(job, produce, model_load_seconds=None, model_load_unavailable_reaso
             result = {"report": report}
         except Exception as error:
             print(f"job {job['id']} failed: {type(error).__name__}: {error}")
-            result = {"error": f"{type(error).__name__}: processing failed"}
+            # InputError messages are written for the account holder ("no usable
+            # input: ...", "output directory is not empty") and are the only
+            # explanation of a failed job they can act on; everything else stays
+            # opaque so internals never reach a customer, exactly as before.
+            # This text is what the API stores and the CLI prints, so a user
+            # with a bad input saw "InputError: processing failed" and no way
+            # to fix it while the real sentence sat in Modal's logs.
+            from .frames import InputError
+
+            # Bounded: some InputError messages embed a failures list, and the
+            # stored error is a sentence for the account holder, not a dump.
+            detail = str(error)[:500] if isinstance(error, InputError) else "processing failed"
+            result = {"error": f"{type(error).__name__}: {detail}"}
         finalize_seconds = None
         if finalize is not None:
             # Work that still holds the container after the dataset is
