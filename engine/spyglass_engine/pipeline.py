@@ -14,6 +14,11 @@ from . import frames
 from .timings import measured, new_timings, unavailable
 
 MAX_CONCEPTS = 10
+# Local input sanity bound, not a billing or capacity rule: a local run has no
+# wall clock and no one else's worker to occupy. The hosted API is stricter
+# (LIMITS.frames = 2000 in api/src/index.ts) because a Modal job has a hard
+# 15-minute timeout with no retries, so a bigger job could not finish. The two
+# numbers differ on purpose; do not unify them without changing that timeout.
 MAX_FRAMES = 5000
 DEFAULT_PREFETCH = 32
 DEFAULT_PREFETCH_BYTES = 512 * 1024 * 1024

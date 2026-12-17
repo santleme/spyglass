@@ -45,6 +45,20 @@ const HINTS: Record<string, { hint: string; next?: string }> = {
   unsafe_url: { hint: "Use a direct media link on a public host; links to local/private hosts and insecure redirects are blocked." },
   network: { hint: "Check connectivity and the API address.", next: "spyglass doctor" },
   no_api: { hint: "Pass --api <url>, set SPYGLASS_API, or log in with an invite link.", next: "spyglass join <invite link>" },
+  // Codes raised below without an entry here reach an agent as a bare message:
+  // the JSON error contract is {code, message, hint, next}, and `next` is what
+  // lets it recover without asking a human. test/hints.test.mjs fails when a
+  // raised code is neither mapped nor explicitly listed as needing no hint.
+  bad_api_url: { hint: "That is not a full URL. Use the scheme too, such as https://api.spyglass.run.", next: "spyglass doctor" },
+  insecure_api: { hint: "The API must use https; plain http is accepted only on loopback (local development)." },
+  max_cost_required: { hint: "Without a terminal to confirm in, the cap must be explicit. Nothing was charged.", next: "spyglass estimate <input> --objects <list>" },
+  files_changed: { hint: "A file changed or was replaced between approval and upload, so nothing was sent and nothing was charged. Re-run the same command to approve the new set." },
+  no_concepts: { hint: "Discovery found no object worth annotating, so only the discovery ran; name the classes yourself or try different media.", next: "spyglass annotate <input> --objects <list> --max-cost <cap>" },
+  job_failed: { hint: "The job failed and is not charged. The reason above is the server's own; nothing needs cleaning up.", next: "spyglass status <job>" },
+  job_cancelled: { hint: "The job was cancelled before it delivered anything, so nothing was charged.", next: "spyglass jobs" },
+  cancelled: { hint: "Cancelled before anything was uploaded or charged." },
+  unsafe_path: { hint: "The server sent a result path outside the output folder, so the download was refused. Nothing was written." },
+  output_restore_failed: { hint: "Your existing files were never deleted; the directory holding them is named in the message above." },
 };
 class CliError extends BaseCliError {
   constructor(message: string, exit = 1, code = "error", job?: string) {
@@ -129,6 +143,18 @@ function networkError(api: string, error: unknown): CliError {
   return failure;
 }
 
+/** Seconds to wait before retrying a 429, from the response itself.
+ *  Retry-After is the deployed contract (public/docs/limits-and-errors.md);
+ *  the header is read, never the body, so the error payload survives for the
+ *  caller that gives up on the last attempt. A missing or unusable header
+ *  falls back to the old fixed wait, and the result is clamped to one minute
+ *  (the API's window) so a malformed or hostile value cannot park a command. */
+const retrySeconds = (response: Response) => {
+  const header = Number(response.headers.get("retry-after"));
+  const seconds = Number.isFinite(header) && header > 0 ? header : 30;
+  return Math.min(60, Math.max(1, Math.ceil(seconds)));
+};
+
 async function request(path: string, init: RequestInit & { duplex?: "half" } = {}, anonymous = false) {
   const stored = await saved();
   if (!anonymous && !stored.token && !process.env.SPYGLASS_TOKEN) throw new CliError("Not logged in. Run `spyglass join <invite link>`.", 3, "not_authenticated");
@@ -136,13 +162,23 @@ async function request(path: string, init: RequestInit & { duplex?: "half" } = {
   // A saved token is only ever sent to the API that issued it.
   const token = process.env.SPYGLASS_TOKEN ?? (stored.api === api ? stored.token : undefined);
   if (!anonymous && !token) throw new CliError("Not logged in. Run `spyglass login`.", 3, "not_authenticated");
-  let response = await fetch(api + path, { ...init, headers: { ...(token && !anonymous ? { authorization: `Bearer ${token}` } : {}), ...init.headers } })
-    .catch((error) => { throw networkError(api, error); });
+  // One header set for the first attempt and every retry: a retry that rebuilt
+  // them would silently drop what the caller sent (x-spyglass-resume-sequence
+  // changes which job the API returns) and, on an anonymous call, send
+  // "Bearer undefined". The token is only ever attached when there is one.
+  const headers = { ...(token && !anonymous ? { authorization: `Bearer ${token}` } : {}), ...init.headers };
+  const send = () => fetch(api + path, { ...init, headers }).catch((error) => { throw networkError(api, error); });
+  let response = await send();
+  // Only reads are repeated: a timed-out POST may already have created (and
+  // charged) a job. The wait comes from the response, never from a guess: the
+  // API answers 429 with Retry-After (and the same seconds in the body), and
+  // skipping it either burns the window retrying too early or stalls for 30 s
+  // when 1 s would have done. Clamped so a bad header cannot park a command.
   for (let attempt = 0; response.status === 429 && (init.method ?? "GET") === "GET" && attempt < 3; attempt++) {
-    progress("rate_limited", { wait_seconds: 30 }, "rate limited, waiting");
-    await new Promise((r) => setTimeout(r, 30_000));
-    response = await fetch(api + path, { ...init, headers: { authorization: `Bearer ${token}` } })
-      .catch((error) => { throw networkError(api, error); });
+    const wait = retrySeconds(response);
+    progress("rate_limited", { wait_seconds: wait }, `rate limited, waiting ${wait}s`);
+    await new Promise((r) => setTimeout(r, wait * 1000));
+    response = await send();
   }
   if (!response.ok) {
     const problem = (await response.json().catch(() => ({}))) as { error?: { code: string; message: string } };
@@ -274,7 +310,13 @@ async function collect(input: string) {
     paths = entries.filter((e) => e.isFile() && !e.name.startsWith(".") && MEDIA.test(e.name)).map((e) => join(input, e.name)).sort();
   }
   if (!paths.length || !paths.every((p) => MEDIA.test(p))) throw new CliError("No supported images or videos (subdirectories are not read).", 2, "bad_input");
-  return Promise.all(paths.map(async (path) => ({ path, name: basename(path), size: (await stat(path)).size, mtime: (await stat(path)).mtimeMs, source: resolve(path) })));
+  // One stat per file: two reads could straddle a change and hand back a size
+  // from one version with an mtime from the other, which --expect-files would
+  // then refuse for no visible reason.
+  return Promise.all(paths.map(async (path) => {
+    const info = await stat(path).catch(() => { throw new CliError(`No such file or directory: ${path}`, 2, "bad_input"); });
+    return { path, name: basename(path), size: info.size, mtime: info.mtimeMs, source: resolve(path) };
+  }));
 }
 
 /** The engine rejects concepts Python's str.isprintable() rejects: control,

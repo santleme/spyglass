@@ -9,6 +9,9 @@ import { fileURLToPath } from "node:url";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 let server, api, input, jobs, keys, balance, resumeHeaders, expired, uploads, uploadsByJob, estimateRequests, expireBetweenLegs;
+// One 429 on the next idempotency lookup, so a test can prove the retry keeps
+// the caller's headers and waits what the response asked for.
+let rateLimitLookup = 0;
 
 const concepts = [
   { name: "cat", categories: { animal: 2 }, frames_seen: 2, example_phrases: ["two cats"], verified: null },
@@ -41,6 +44,14 @@ before(async () => {
       }
       if (req.url.startsWith("/v1/jobs?request_key=")) {
         resumeHeaders.push(req.headers["x-spyglass-resume-sequence"]);
+        if (rateLimitLookup > 0) {
+          rateLimitLookup -= 1;
+          // The deployed API answers with Retry-After, and the same seconds in
+          // the body; one second keeps the test fast without hiding a client
+          // that ignores both.
+          return res.writeHead(429, { "content-type": "application/json", "retry-after": "1" })
+            .end(JSON.stringify({ error: { code: "rate_limited", message: "Too many requests. Wait a minute.", retry_after_seconds: 1 } }));
+        }
         const key = decodeURIComponent(req.url.slice("/v1/jobs?request_key=".length));
         return json({ job: keys.has(key) ? jobs.get(keys.get(key)) : null });
       }
@@ -660,4 +671,24 @@ test("auto stops with a declared error when the discovery expires between legs",
   assert.equal(created[0].used_micro, 250_000, "the discovery fee stands as settled");
   assert.equal(uploads, beforeUploads + 1,
     "the file uploaded once, for discovery; the refused leg uploaded nothing");
+});
+
+// A 429 is retried with the request the caller built, not a rebuilt one: the
+// resume header decides which attempt the API answers (a tombstone versus the
+// paid later one), so dropping it silently changes what the CLI resumes. The
+// wait comes from Retry-After; the old fixed 30 s sleep would fail the timing
+// assertion below while looking identical in the output.
+test("a rate-limited lookup is retried with its headers, after Retry-After", async () => {
+  const before = resumeHeaders.length;
+  rateLimitLookup = 1;
+  const started = Date.now();
+  const result = await run(["discover", input, "--frames", "2", "--max-cost", "0.25"]);
+  const elapsed = Date.now() - started;
+  rateLimitLookup = 0;
+  assert.equal(result.code, 0, result.stdout + result.stderr);
+  const sent = resumeHeaders.slice(before);
+  assert.ok(sent.length >= 2, `the lookup ran again after the 429: ${JSON.stringify(sent)}`);
+  assert.deepEqual(sent.slice(0, 2), ["1", "1"],
+    "the retried request kept x-spyglass-resume-sequence; rebuilding headers drops it");
+  assert.ok(elapsed < 15_000, `waited ${elapsed}ms: Retry-After (1 s) was not honoured`);
 });

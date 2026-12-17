@@ -22,9 +22,17 @@ import modal
 image = (
     modal.Image.debian_slim(python_version="3.12")
     .apt_install("ffmpeg", "libgl1", "libglib2.0-0")  # ffmpeg samples video frames
+    # Every pin that also exists in requirements.txt carries the same version
+    # here (engine/tests/test_requirements_pins.py enforces it): an image that
+    # silently resolves a newer pillow or numpy than the runner is tested
+    # against makes a discovery job's output a different program from the one CI
+    # validates. The three entries without a source pin are the captioning
+    # stack, listed in that test's IMAGE_ONLY_UNPINNED allowlist until someone
+    # measures a version worth freezing.
     .pip_install("torch==2.10.0", "torchvision==0.25.0", "transformers>=5.6",
-                 "accelerate", "pillow", "numpy", "gliner2[local]", "fastapi[standard]==0.119.0",
-                 "opencv-python-headless==4.11.0.86")  # same pin as requirements.txt; runner imports must not need it, belt and braces
+                 "accelerate", "pillow==13.0.0", "numpy==1.26.4", "gliner2[local]",
+                 "fastapi[standard]==0.119.0",
+                 "opencv-python-headless==4.11.0.86")
     # Captioner batching is the code default since the 2026-12-15
     # production smoke; SPYGLASS_CAPTION_BATCH=0 baked here is the
     # rollback to the legacy bf16 sequential path.
