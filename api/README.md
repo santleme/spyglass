@@ -4,18 +4,17 @@ Cloudflare Worker with D1 (ledger, jobs) and R2 (temporary files).
 Proprietary: the API and infrastructure are not open source. See ../LICENSING.md
 for the component map.
 Deployed at https://api.spyglass.run — the one canonical host. Invites are made at
-https://api.spyglass.run/admin (password: `ADMIN_SECRET`): one form (optional email label, amount,
-**Create invite**), a read-only list of accounts, and an outcome headline that says **NEW account
-created** (or that the same issuance was replayed by a double click). Every invite creates a new
-isolated account — exactly the granted balance, empty history — even if the email already has an
-account, and with no email at all. The email is only a label, never an identity, so there is never
-a reason to invent a fresh email for a fresh account. Granting on an account that already exists
-is a separate, named action that exists only as a script/API call (`node api/admin.mjs topup
-<user_id> <amount>`, `POST /v1/admin/top-ups`), never as a form beside the invite form. The
-workers.dev hostname reaches this same Worker and stays enabled so links and tokens already
-issued there keep working, but `GET /admin` there redirects to the canonical host and new invite
-links are always minted on `https://api.spyglass.run`, whatever host received the issuance.
-`api/admin.mjs` also defaults to the canonical host (`SPYGLASS_API` overrides it for local dev).
+https://api.spyglass.run/admin (password: `ADMIN_SECRET`): one form (email, amount,
+**Create invite**), a read-only list of accounts, and an outcome headline that says **NEW
+account created**, **EXISTING account — balance and history carry over**, or that the same
+issuance was replayed by a double click. An email is an account's identity — one email, one
+account: inviting a new email creates it, inviting an email that already has an account
+grants on that account and replaces its link. Topping up is that same form; there is no
+separate top-up action, form or flag. The workers.dev hostname reaches this same Worker and
+stays enabled so links and tokens already issued there keep working, but `GET /admin` there
+redirects to the canonical host and new invite links are always minted on
+`https://api.spyglass.run`, whatever host received the issuance. `api/admin.mjs` also
+defaults to the canonical host (`SPYGLASS_API` overrides it for local dev).
 
 ## Local development and tests
 
@@ -44,38 +43,32 @@ bundled into `src/generated/shore-scene.ts` by `scripts/build-scene.mjs` (git-ig
 (`wrangler.toml`) and the `typecheck`/`pretest` scripts generate it, so only a bare `tsc --noEmit` on a clean
 clone needs `node scripts/build-scene.mjs` first.
 
-Beta accounts: `POST /v1/admin/invites {email?, balance_usd, ref}` returns an invite link
+Beta accounts: `POST /v1/admin/invites {email, balance_usd, ref}` returns an invite link
 (balance_usd defaults to the US$20 beta grant); it needs `Authorization: Bearer $ADMIN_SECRET`.
-An invite **always creates a new isolated account** (`account_created: true`, its `user_id` in the
-response): exactly the granted balance, empty job history, its own link. The email is an optional
-label — used to address the message and to recognise the account in the admin list — never an
-identity or a key: inviting an email that already has an account creates another fresh account
-beside it (never refused, never landing on the old balance/history, never replacing its link), the
-same label can be invited any number of times, and omitting the email works too. Joining
-(`POST /v1/auth/invite`) answers with the account's `user_id`, label and exact
-`balance_micro`/`balance_usd`. Granting on an account that already exists is the separate named
-action `POST /v1/admin/top-ups {user_id, balance_usd, ref}` — addressed by `user_id`, since a
-label may name several accounts — which also replaces that account's link; on the `/admin` page
-there is deliberately no top-up form at all, and `api/admin.mjs` spells it `topup <user_id>
-<amount>` (its `invite [email] <amount>` has no `--existing` flag; the old `existing_account: true`
-invite payload is refused with a pointer to the top-up action). The `ref` identifies one issuance
-in both actions: every deliberate new issuance needs a new `ref` (`api/admin.mjs` generates one per
-run and prints it before sending, so a lost response can be retried with `--ref <ref>` instead of
-granting twice; each form on the `/admin` page carries its own nonce as its ref, so only
-resubmitting that same form replays an issuance — no second account, no second grant — and the
-result page then says the issuance was replayed), and retrying the same active `ref` with the same
-payload returns the same invite link (`replayed: true`) without granting again. Once a top-up
-replaces an account's link, retrying the replaced `ref` returns `409` and never revives the old
-link; if the replacement lands while the granting call is still running, that call instead
-succeeds with `link_replaced: true` — the grant stands, its link is already dead, and the newest
-link is the one to send. Reusing a `ref` with different details also returns `409`, and so does
-replaying one action's `ref` through the other action. A top-up must spell out its
-`balance_usd` (only an invite may omit it, for the US$20 beta grant), and a present amount must
-be a JSON number. Links are
-signed with `INVITE_SECRET`, or with `ADMIN_SECRET` when it is not set, and derived from the
-action and the ref; retries of issuances from before the email became a label still reproduce their original
-link. If the key changed, or the ref is from before links were reproducible, a retry returns
-`409`; send a new link with a `balance_usd` 0 top-up on that `user_id`. Money is integer
+The email is required, normalized (trim/lowercase), and is the account's identity: a new
+email creates the account (`account_created: true`, exactly the granted balance, empty job
+history); an email that already has an account grants on that account
+(`account_created: false`, balance and history carry over, link replaced) — never a second
+account beside the first, and the response carries the resulting `balance_micro`/`balance_usd`
+so the outcome is never silent. Joining (`POST /v1/auth/invite`) answers with the account's
+`user_id`, email and exact `balance_micro`/`balance_usd`. There is no top-up endpoint:
+granting more is another invite for the same email (`api/admin.mjs invite <email> <amount>`;
+the old `existing_account` flag, `user_id` payloads and `POST /v1/admin/top-ups` are gone).
+The `ref` identifies one issuance: every deliberate new issuance needs a new `ref`
+(`api/admin.mjs` generates one per run and prints it before sending, so a lost response can
+be retried with `--ref <ref>` instead of granting twice; each form on the `/admin` page
+carries its own nonce as its ref, so only resubmitting that same form replays an issuance —
+no second grant — and the result page then says the issuance was replayed), and retrying the
+same active `ref` with the same payload returns the same invite link (`replayed: true`)
+without granting again. Once a newer issuance replaces an account's link, retrying the
+replaced `ref` returns `409` and never revives the old link; if the replacement lands while
+the granting call is still running, that call instead succeeds with `link_replaced: true` —
+the grant stands, its link is already dead, and the newest link is the one to send. Reusing
+a `ref` with different details also returns `409`. A present amount must be a JSON number.
+Links are signed with `INVITE_SECRET`, or with `ADMIN_SECRET` when it is not set, and derived
+from the ref; retries of issuances from earlier designs still reproduce their original link.
+If the key changed, or the ref is from before links were reproducible, a retry returns
+`409`; send a new link with a `balance_usd` 0 invite for that email. Money is integer
 microdollars in the ledger (`src/pricing.ts` is the single source of truth: video US$6/hour at
 1 FPS charged per produced frame, images US$2/1,000, discovery included with annotate up to 20
 sampled frames and US$0.25 standalone, failed jobs free). An included discovery is charged like a
@@ -119,10 +112,10 @@ Locally, secrets go in `.dev.vars`; in production, `wrangler secret put <name>`.
    The deploy workflow applies pending migrations to the remote D1 database before publishing
    the Worker (0002 is idempotent; 0003/0004/0005/0006/0007/0008 run only when their column is
    missing; 0009 — email becomes an optional label, dropping `UNIQUE`/`NOT NULL` by rebuilding
-   `users` with every row copied verbatim — runs only while `users.email` is still `NOT NULL`).
-   Migration 0009's header records its rollback terms: lossless only before the first
-   duplicate/null-label account exists, and a Worker rollback after it keeps auth/jobs/balance
-   working while invite issuance stays on the new code.
+   `users` with every row copied verbatim — runs only while `users.email` is still `NOT NULL`;
+   0010 — email is the identity again: duplicate-email accounts merge into the oldest one
+   (tokens/ledger/jobs/devices repointed, balances sum through the ledger) and a unique index
+   restores one account per email — runs only while that index is absent, and is idempotent).
 2. `wrangler r2 bucket create spyglass-files`. Configure an object-expiration lifecycle rule (two days is the
    backstop for finished job files) and separately verify that abandoned/incomplete multipart uploads are
    cleaned up by the bucket's lifecycle policy. Object expiration does not necessarily abort incomplete

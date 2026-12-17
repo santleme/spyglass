@@ -1,8 +1,9 @@
--- An account is its id, never its email: email is an optional label, so
--- several accounts may share one (or have none) and every invite creates
--- a new isolated account. Existing databases reach this shape through
--- migrations/0009_email_is_a_label.sql.
-CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, email TEXT, invite_hash TEXT, invite_ref TEXT, created_at INTEGER NOT NULL);
+-- An email is an account's identity: one email, one account. Existing
+-- databases reach this shape through migrations/0010_email_is_identity.sql
+-- (which merges any duplicate-email accounts 0009 allowed). Email stays
+-- nullable in the table only so pre-0010 no-email accounts keep working;
+-- every new invite requires one.
+CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, email TEXT UNIQUE, invite_hash TEXT, invite_ref TEXT, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS tokens (hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS devices (device_hash TEXT PRIMARY KEY, user_code TEXT UNIQUE NOT NULL, user_id TEXT, expires_at INTEGER NOT NULL);
 -- Append only. Balance is SUM(amount) over unit='micro_usd' rows; amounts are
