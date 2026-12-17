@@ -704,7 +704,7 @@ test("the join page is one onboard-your-agent pill that copies the prompt", asyn
   assert.match(page, /Onboard your agent/);
   const visible = page.replace(/<script>[\s\S]*?<\/script>/g, "");
   assert.doesNotMatch(visible, /Install the CLI/);
-  assert.doesNotMatch(page, /I was invited to the Spyglass private beta and I'd like you to set it up for me/, "first-person prompt is assembled in the browser, not served as readable text");
+  assert.doesNotMatch(visible, /I was invited to the Spyglass private beta and I'd like you to set it up for me/, "first-person prompt lives only in the copy script, never in visible markup");
   assert.doesNotMatch(page, /Prefer the terminal|Try it on your video/);
   const script = page.match(/<script>([\s\S]*?)<\/script>/)[1];
   const code = "inv_" + "a".repeat(32);
@@ -815,20 +815,21 @@ test("the invite HTML has no hidden agent layer; full setup lives at /join.md", 
     '<p class="doclink"><a href="/join.md">Setup documentation (Markdown)</a></p>',
     '<canvas id="scene" aria-hidden="true"></canvas>'])
     assert.ok(page.includes(visible), `visible page still shows: ${visible}`);
-  // The incomplete-link message is not in the raw HTML at all — not hidden
-  // by attribute, not readable in the script. The page script creates it
-  // only when the fragment is not a valid invite (proven in the pill test),
-  // so text extraction without JS never reports a failure on a valid link.
-  assert.doesNotMatch(page, /This link is incomplete\. Ask for a new one\./,
-    "incomplete message absent from the raw HTML");
+  // The incomplete-link message is not in the visible markup — the page
+  // script creates it only when the fragment is not a valid invite (proven
+  // in the pill test), so the rendered page never reports a failure on a
+  // valid link. It is a readable string in the script by design: fragmenting
+  // it read as obfuscation to agent safety layers.
+  const visibleMarkup = page.replace(/<script>[\s\S]*?<\/script>/g, "");
+  assert.doesNotMatch(visibleMarkup, /This link is incomplete\. Ask for a new one\./,
+    "incomplete message absent from the visible markup");
   assert.doesNotMatch(page, /id="bad"|class="bad"[^>]*hidden/, "no hidden incomplete-message element");
-  // Same for the blocked-copy fallback: no hidden block in the markup and
-  // the message is not readable in the raw HTML — the script creates the
-  // block inside the catch, only after a copy actually fails (proven in
-  // the pill test), so extraction without JS never reports a copy failure
-  // that never happened.
-  assert.doesNotMatch(page, /Copy was blocked by your browser/,
-    "blocked-copy message absent from the raw HTML");
+  // Same for the blocked-copy fallback: no hidden block in the markup; the
+  // script creates it inside the catch, only after a copy actually fails
+  // (proven in the pill test), so the rendered page never reports a copy
+  // failure that never happened.
+  assert.doesNotMatch(visibleMarkup, /Copy was blocked by your browser/,
+    "blocked-copy message absent from the visible markup");
   assert.doesNotMatch(page, /<div id="fallback"|<textarea id="fallback-text"/,
     "no fallback block shipped in the markup");
   const doc = (await (await fetch(API + "/join.md")).text())
@@ -916,7 +917,7 @@ test("the invite page is night-only: the shore is drawn by its own script after 
   assert.match(page, /Onboard your agent/);
   const visible = page.replace(/<script>[\s\S]*?<\/script>/g, "");
   assert.doesNotMatch(visible, /Install the CLI/);
-  assert.doesNotMatch(page, /I was invited to the Spyglass private beta and I'd like you to set it up for me/, "first-person prompt is assembled in the browser, not served as readable text");
+  assert.doesNotMatch(visible, /I was invited to the Spyglass private beta and I'd like you to set it up for me/, "first-person prompt lives only in the copy script, never in visible markup");
   assert.doesNotMatch(page, /border-radius:999px/, "the button is not a capsule");
 });
 
