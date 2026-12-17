@@ -73,6 +73,8 @@ before(async () => {
         }
         if (req.method === "POST" && !url.searchParams.has("upload_id")) {
           events.push("start-multipart");
+          if (small && failMode === "tiny-part-size")
+            return json({ upload_id: "up_1", part_size: 1, parts: 2 * 1024 ** 2 + 123 });
           if (small && failMode === "bad-part-size")
             return json({ upload_id: "up_1", part_size: "banana", parts: 3 });
           if (small) return json({ upload_id: "up_1", part_size: 1024 ** 2, parts: 3 });
@@ -198,4 +200,14 @@ test("an inconsistent multipart plan is refused before any part is sent", async 
   assert.deepEqual(partsSeen, []);
   assert.ok(!events.includes("complete"), events.join(","));
   assert.ok(!events.includes("start-job"), events.join(","));
+});
+
+test("a degenerate tiny part_size plan is refused before sending any part", async () => {
+  events = []; partsSeen = []; completeBody = null; failMode = "tiny-part-size";
+  const result = await run(["annotate", smallFile, "--objects", "car",
+    "--frames", "10", "--max-cost", "0.10", "--output", join(dir, "dataset-tiny-plan")]);
+  assert.notEqual(result.code, 0, result.stdout);
+  assert.match(result.stdout + result.stderr, /inconsistent multipart plan/);
+  assert.deepEqual(partsSeen, []);
+  assert.ok(!events.includes("complete"), events.join(","));
 });

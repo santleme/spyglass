@@ -436,7 +436,9 @@ async function upload(jobId: string, file: { path: string; name: string; size: n
       && Number.isInteger(parts) && parts >= 1 && Math.ceil(file.size / declared) === parts
       ? declared
       : FALLBACK_PART_SIZE;
-    if (!Number.isInteger(parts) || parts < 1 || Math.ceil(file.size / size) !== parts)
+    // 10,000 is R2's multipart ceiling; a degenerate plan (tiny part_size,
+    // millions of parts) is refused before allocating or sending anything.
+    if (!Number.isInteger(parts) || parts < 1 || parts > 10_000 || Math.ceil(file.size / size) !== parts)
       throw new CliError("The API returned an inconsistent multipart plan; nothing was uploaded for this file. Re-run the same command to resume.", 1, "network");
     const id = encodeURIComponent(upload_id);
     // Three parts in flight: each one is a separate HTTP request, and waiting for each round
