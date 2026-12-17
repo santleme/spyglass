@@ -129,7 +129,12 @@ test("rate-limit docs describe the Retry-After wait, not a fixed 30 seconds", ()
   for (const page of ["public/docs/cli-reference.md", "public/docs/troubleshooting.md"]) {
     const text = read(page);
     assert.match(text, /Retry-After/, `${page} must name the Retry-After header`);
-    assert.match(text, /1–60/, `${page} must state the 1-60 second clamp`);
-    assert.doesNotMatch(text, /always 30|waits 30 seconds/, `${page} still promises a fixed 30 second wait`);
+    // (?!\d) so a drifted "1–600" cannot satisfy the clamp by prefix, and
+    // the fallback clause is part of the contract, not decoration.
+    assert.match(text, /1–60(?!\d) seconds[ ;(]+30 when the header is missing or unusable/,
+      `${page} must state the 1-60 second clamp and the 30 second fallback`);
+    assert.doesNotMatch(text,
+      /always (?:30|thirty)|waits 30 ?s(?:econds)?\b|fixed (?:wait|at)|"wait_seconds": ?30\b/,
+      `${page} still promises a fixed 30 second wait`);
   }
 });
