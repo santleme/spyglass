@@ -1,0 +1,15 @@
+{"_note":"SYNTHETIC fixture written by hand to exercise the replay tool. Not Brno, not measured, proves nothing about quality.",
+ "concepts":[
+ {"name":"building","frames_seen":20,"verified":true,"categories":{"structure":9}},
+ {"name":"window","frames_seen":19,"verified":true,"categories":{"structure":8}},
+ {"name":"brick wall","frames_seen":17,"verified":null,"categories":{"material":5}},
+ {"name":"roof","frames_seen":16,"verified":null,"categories":{"structure":4}},
+ {"name":"sign","frames_seen":15,"verified":true,"categories":{"object":6}},
+ {"name":"tree","frames_seen":14,"verified":true,"categories":{"plant":6}},
+ {"name":"person","frames_seen":13,"verified":true,"categories":{"person":9}},
+ {"name":"car","frames_seen":9,"verified":true,"categories":{"vehicle":5}},
+ {"name":"office window","frames_seen":8,"verified":null,"categories":{"structure":2}},
+ {"name":"street lamp","frames_seen":7,"verified":true,"categories":{"object":3}},
+ {"name":"bicycle","frames_seen":3,"verified":true,"categories":{"vehicle":2}},
+ {"name":"and white flag","frames_seen":6,"verified":null,"categories":{}},
+ {"name":"ghost","frames_seen":12,"verified":false,"categories":{}}]}

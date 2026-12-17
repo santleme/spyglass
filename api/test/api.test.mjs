@@ -2505,3 +2505,69 @@ test("queue decomposition derives cross-clock fields, warm and skew declared", a
   assert.equal(timings.process_to_enter_seconds, null);
   assert.equal(timings.unavailable.process_to_enter_seconds, "clock_skew");
 });
+
+// --- Brno investigation, E01: account isolation and invite semantics --------
+// Characterisation tests: they pin what the API does today so a change shows up.
+
+test("isolation: another account cannot read a finished job's result files or progress", async () => {
+  const [a, b] = [await account("iso-a", 5), await account("iso-b", 5)];
+  const { data: job } = await create(a.token, "iso-x");
+  await upload(a.token, job.id);
+  await start(a.token, job.id);
+  const secret = lastJob.secret;
+  await call(`/internal/jobs/${job.id}/outputs/images%2F000000.jpg`, { method: "PUT", token: secret, body: "img" });
+  await call(`/internal/jobs/${job.id}/done`, { method: "POST", token: secret, json: { report: { images: 1 } } });
+  assert.equal((await call(`/v1/jobs/${job.id}/result/images%2F000000.jpg`, { token: a.token })).status, 200);
+  assert.equal((await call(`/v1/jobs/${job.id}/result/images%2F000000.jpg`, { token: b.token })).status, 404);
+  assert.equal((await call(`/v1/jobs/${job.id}/result/images%2F000000.jpg`)).status, 401);
+  assert.equal((await call(`/v1/jobs/${job.id}/result`, { token: b.token })).status, 404);
+  assert.equal(await balance(b.token), 5, "B's balance is untouched by A's job");
+  assert.equal(await balance(a.token), 4);
+});
+
+test("isolation: a logged-out or unknown token reaches nothing", async () => {
+  const a = await account("iso-out", 5);
+  const { data: job } = await create(a.token, "iso-out-x");
+  assert.equal((await call("/v1/auth/logout", { method: "POST", token: a.token })).status, 200);
+  for (const path of ["/v1/balance", "/v1/jobs", `/v1/jobs/${job.id}`, "/v1/me"])
+    assert.equal((await call(path, { token: a.token })).status, 401, path);
+  assert.equal((await call("/v1/balance", { token: "spg_doesnotexist" })).status, 401);
+});
+
+test("invites: a ref grants once, and concurrent issues of one ref grant once", async () => {
+  const email = `race-${run}@example.com`, ref = `race-ref-${run}`;
+  const issue = () => call("/v1/admin/invites", { method: "POST", token: vars.ADMIN_SECRET, json: { email, balance_usd: 20, ref } });
+  const results = await Promise.all([issue(), issue(), issue(), issue()]);
+  assert.ok(results.every((r) => r.status === 200), JSON.stringify(results.map((r) => r.status)));
+  assert.equal(new Set(results.map((r) => r.data.link)).size, 1, "the same ref rebuilds the same link");
+  assert.ok(results.every((r) => r.data.balance_usd === 20), "20 once, never 40/60/80");
+  assert.equal((await issue()).data.balance_usd, 20);
+});
+
+test("invites: a new email is a new account with exactly the grant; an existing email reuses the account and adds to it", async () => {
+  const email = `reuse-${run}@example.com`;
+  const issue = (ref, balance_usd) => call("/v1/admin/invites", { method: "POST", token: vars.ADMIN_SECRET, json: { email, balance_usd, ref } });
+  const first = await issue(`reuse-1-${run}`, 20);
+  assert.equal(first.data.balance_usd, 20);
+  const { data: login } = await call("/v1/auth/invite", { method: "POST", json: { invite: first.data.link.split("#")[1] } });
+  assert.equal(login.email, email);
+  assert.equal((await call("/v1/balance", { token: login.token })).data.balance_micro, 20_000_000, "history empty, exactly the grant");
+  const second = await issue(`reuse-2-${run}`, 5);
+  assert.equal(second.data.balance_usd, 25, "same email: same account, balance added");
+  const other = await call("/v1/auth/invite", { method: "POST", json: { invite: (await issue(`other-${run}`, 0)).data.link.split("#")[1] } });
+  assert.equal(other.data.email, email);
+});
+
+test("invites: a link is a reusable credential until replaced (documents today's behaviour)", async () => {
+  // Finding F-INVITE-REUSE: /v1/auth/invite mints a fresh token on every call,
+  // with no use counter or expiry. Change this test together with any fix.
+  const email = `multi-${run}@example.com`;
+  const { data } = await call("/v1/admin/invites", { method: "POST", token: vars.ADMIN_SECRET, json: { email, balance_usd: 1, ref: `multi-${run}` } });
+  const invite = data.link.split("#")[1];
+  const [t1, t2] = [await call("/v1/auth/invite", { method: "POST", json: { invite } }), await call("/v1/auth/invite", { method: "POST", json: { invite } })];
+  assert.equal(t1.status, 200);
+  assert.equal(t2.status, 200);
+  assert.notEqual(t1.data.token, t2.data.token);
+  assert.equal((await call("/v1/me", { token: t1.data.token })).data.email, email);
+  assert.equal((await call("/v1/me", { token: t2.data.token })).data.email, email);
+});
