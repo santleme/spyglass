@@ -16,7 +16,7 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)));
   const present = new Set(existsSync(varsPath)
     ? readFileSync(varsPath, "utf8").split("\n")
         .map((line) => line.match(/^\s*([A-Z_][A-Z0-9_]*)\s*=\s*(\S.*)?$/)?.slice(1))
-        .filter((m) => m && m[1]).map((m) => m[0])
+        .filter((m) => m && m[1] && m[1].replace(/^[\"']|[\"']$/g, "")).map((m) => m[0])
     : []);
   const missing = required.filter((name) => !present.has(name));
   if (missing.length)

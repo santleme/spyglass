@@ -82,7 +82,7 @@ test("every D1 migration is known to the local applier", () => {
     .filter((name) => name.endsWith(".sql") && name !== "0002_multipart_uploads.sql");
   assert.ok(migrations.length > 0);
   for (const name of migrations) {
-    assert.ok(local.includes(`migrations/${name}`), `${name} is never applied by db-local.mjs`);
+    assert.ok(local.includes(`d1("--file", "migrations/${name}")`), `${name} is never applied by db-local.mjs`);
   }
 });
 
