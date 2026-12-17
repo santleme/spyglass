@@ -48,7 +48,9 @@ const LIMITS = { files: 200, fileBytes: 2 * 1024 ** 3, jobBytes: 2 * 1024 ** 3, 
 const FORMATS = ["coco", "yolo", "yolo-seg"];
 /** Included-discovery executions per account per day; server-configurable. */
 const includedDiscoverPerDay = (env: Env) => {
-  const configured = Number(env.INCLUDED_DISCOVER_PER_DAY);
+  // Blank is not zero (Number("") === 0 would silently disable included
+  // discovery); zero itself stays a deliberate operator choice.
+  const configured = env.INCLUDED_DISCOVER_PER_DAY?.trim() ? Number(env.INCLUDED_DISCOVER_PER_DAY) : NaN;
   return Number.isSafeInteger(configured) && configured >= 0 ? configured : LIMITS.includedDiscoverPerDay;
 };
 /** Unit caps, in produced frames/images, from [vars].
@@ -247,6 +249,21 @@ const id = (prefix: string) => `${prefix}_${crypto.randomUUID().replaceAll("-", 
 const sha = async (value: string) =>
   [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)))].map((b) => b.toString(16).padStart(2, "0")).join("");
 const bearer = (request: Request) => request.headers.get("authorization")?.replace(/^Bearer /, "") ?? "";
+/** Constant-time secret comparison: hash both sides first so lengths
+ *  never leak and timingSafeEqual always sees equal-length buffers. */
+const secretEqual = async (a: string, b: string) => {
+  const digest = async (v: string) => new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(v)));
+  return (crypto.subtle as SubtleCrypto & { timingSafeEqual(a: Uint8Array, b: Uint8Array): boolean }).timingSafeEqual(await digest(a), await digest(b));
+};
+/** A malformed form body is the client's error, not a 500. */
+const parseForm = async (request: Request) => {
+  try { return await request.formData(); }
+  catch { throw new Fail(400, "bad_form", "Body must be form data."); }
+};
+const formField = (form: FormData, name: string) => {
+  const value = form.get(name);
+  return typeof value === "string" ? value : "";
+};
 /** One named cookie, parsed as the list of `name=value` pairs it is.
  *  Substring-matching the raw header (what the admin session check used to
  *  do) accepts any cookie whose *value* happens to contain `name=secret`, so
@@ -963,7 +980,10 @@ async function resolveDiscovery(env: Env, userId: string,
   return { linked, linkedConfig, files: JSON.parse(linked.files) as FileSpec[] };
 }
 
-async function abortMultipartUploads(env: Env, prefix: string) {
+/** Returns false when any abort failed, so callers that clear a
+ *  purge-pending marker only do so after total success. */
+async function abortMultipartUploads(env: Env, prefix: string): Promise<boolean> {
+  let ok = true;
   // R2 does not return unfinished multipart uploads from list(); keep their ids in D1 and abort by key.
   const pending = await env.DB.prepare("SELECT upload_id, object_key FROM multipart_uploads WHERE substr(object_key, 1, ?) = ?")
     .bind(prefix.length, prefix).all<{ upload_id: string; object_key: string }>();
@@ -972,20 +992,23 @@ async function abortMultipartUploads(env: Env, prefix: string) {
       await env.FILES.resumeMultipartUpload(upload.object_key, upload.upload_id).abort();
       await env.DB.prepare("DELETE FROM multipart_uploads WHERE upload_id = ?").bind(upload.upload_id).run();
     } catch (error) {
+      ok = false;
       // Leave the record for a later scheduled retry; the bucket lifecycle rule is the final backstop.
       console.error(`Could not abort multipart upload ${upload.upload_id}:`, error);
     }
   }
+  return ok;
 }
 
-async function purge(env: Env, prefix: string) {
-  await abortMultipartUploads(env, prefix);
+async function purge(env: Env, prefix: string): Promise<boolean> {
+  const aborted = await abortMultipartUploads(env, prefix);
   let cursor: string | undefined;
   do {
     const page = await env.FILES.list({ prefix, cursor });
     if (page.objects.length) await env.FILES.delete(page.objects.map((o) => o.key));
     cursor = page.truncated ? page.cursor : undefined;
   } while (cursor);
+  return aborted;
 }
 const safePath = (path: string) => /^[\w.\- ]+(\/[\w.\- ]+)?$/.test(path) && !path.split("/").some((p) => p.startsWith("."));
 
@@ -1104,10 +1127,11 @@ async function issueGrant(env: Env,
   let emailed = false;
   if (!linkReplaced && env.RESEND_API_KEY && env.MAIL_FROM) {
     const sent = await fetch("https://api.resend.com/emails", {
-      method: "POST",
+      method: "POST", signal: AbortSignal.timeout(10_000),
       headers: { authorization: `Bearer ${env.RESEND_API_KEY}`, "content-type": "application/json", "idempotency-key": `invite-${inviteHash}` },
       body: JSON.stringify({ from: env.MAIL_FROM, to: email, subject: "Your spyglass beta access", text: message }),
-    }).catch(() => null);
+    }).catch((error) => { console.error("Resend invite email failed:", String(error)); return null; });
+    if (sent && !sent.ok) console.error("Resend invite email rejected:", sent.status);
     emailed = Boolean(sent?.ok);
   }
   return { user_id: granted.id, email: granted.email, account_created: accountCreated, replayed: !issuedHere,
@@ -1291,7 +1315,8 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
     const limit = Number.isSafeInteger(configured) && configured > 0 ? configured : 60;
     await rateLimit(env, `device-poll:${ip}`, limit);
     const { device_code } = await body<{ device_code: string }>(request);
-    const hash = await sha(String(device_code));
+    if (typeof device_code !== "string" || !device_code) throw new Fail(400, "expired", "Login expired. Start again.");
+    const hash = await sha(device_code);
     const row = await env.DB.prepare("SELECT user_id FROM devices WHERE device_hash = ? AND expires_at > ?").bind(hash, now()).first<{ user_id: string | null }>();
     if (!row) throw new Fail(400, "expired", "Login expired. Start again.");
     if (!row.user_id) return Response.json({ pending: true }, { status: 202 });
@@ -1319,7 +1344,8 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
   if (path === "/v1/auth/invite" && method === "POST") {
     await rateLimit(env, `invite:${ip}`, 10);
     const { invite } = await body<{ invite: string }>(request);
-    const owner = await env.DB.prepare("SELECT id, email FROM users WHERE invite_hash = ?").bind(await sha(String(invite))).first<{ id: string; email: string | null }>();
+    if (typeof invite !== "string" || !invite) throw new Fail(401, "bad_invite", "This invite is no longer valid. Ask for a new link.");
+    const owner = await env.DB.prepare("SELECT id, email FROM users WHERE invite_hash = ?").bind(await sha(invite)).first<{ id: string; email: string | null }>();
     if (!owner) throw new Fail(401, "bad_invite", "This invite is no longer valid. Ask for a new link.");
     const token = id("spg");
     await env.DB.prepare("INSERT INTO tokens (hash, user_id, created_at) VALUES (?, ?, ?)").bind(await sha(token), owner.id, now()).run();
@@ -1339,19 +1365,22 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
         !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname))
       return new Response(null, { status: 308, headers: { location: `${API_ORIGIN}/admin` } });
     const session = env.ADMIN_SECRET ? await sha(`session:${env.ADMIN_SECRET}`) : "";
-    const signedIn = session !== "" && cookie(request, "spyglass_admin") === session;
+    const signedIn = session !== "" && await secretEqual(cookie(request, "spyglass_admin") ?? "", session);
     if (path === "/admin" && method === "GET") return signedIn ? adminPage(env) : html(LOGIN);
     if (method !== "POST") throw new Fail(404, "not_found", "Unknown page.");
-    const form = await request.formData();
+    const form = await parseForm(request);
     if (path === "/admin") {
       await rateLimit(env, `admin:${ip}`, 10);
-      if (!session || String(form.get("secret")).trim() !== env.ADMIN_SECRET) return html(`<p>Wrong password.</p>${LOGIN}`, 401);
+      if (!session || !await secretEqual(formField(form, "secret").trim(), env.ADMIN_SECRET)) return html(`<p>Wrong password.</p>${LOGIN}`, 401);
       return new Response(null, { status: 303, headers: { location: "/admin", "set-cookie": `spyglass_admin=${session}; Path=/admin; HttpOnly; SameSite=Strict; Max-Age=43200${url.protocol === "https:" ? "; Secure" : ""}` } });
     }
     if (!signedIn) return html(LOGIN, 401);
     if (path === "/admin/approve") {
-      const email = String(form.get("email") ?? "").trim().toLowerCase();
-      const balanceUsd = Number(form.get("balance_usd"));
+      const email = formField(form, "email").trim().toLowerCase();
+      // Blank is not $0: an omitted field must not issue a $0 grant/link.
+      const balanceField = formField(form, "balance_usd").trim();
+      if (!balanceField) return adminPage(env, `<p>Enter a balance amount (0 for a link without a grant). Nothing was granted.</p>`);
+      const balanceUsd = Number(balanceField);
       const nonce = String(form.get("nonce") ?? "");
       // The form's own nonce is the ledger ref, so a double click replays
       // one issuance and cannot grant twice, while every other rendered
@@ -1381,19 +1410,22 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
       new Response(`<!doctype html><meta charset="utf-8"><style>body{font:18px system-ui;max-width:420px;margin:15vh auto;padding:0 24px}input,button{font:inherit;padding:12px;width:100%;box-sizing:border-box;margin-top:8px}button{background:#263fa9;color:#fff;border:0}</style>${HEAD}<h1>spyglass</h1>${message}`,
         { status, headers: { "content-type": "text/html; charset=utf-8", "content-security-policy": "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'" } });
     const code = (url.searchParams.get("code") ?? "").replace(/[^A-Z0-9]/g, "");
+    if (method !== "GET" && method !== "POST") throw new Fail(404, "not_found", "Unknown page.");
     if (method === "GET") return page(`<p>Check that this matches your terminal: <b>${code}</b></p><form method="post"><input type="hidden" name="code" value="${code}"><input name="invite" type="password" placeholder="Invite code" required><button>Authorize this device</button></form>`);
     await rateLimit(env, `activate:${ip}`, 10);
-    const form = await request.formData();
-    const owner = await env.DB.prepare("SELECT id FROM users WHERE invite_hash = ?").bind(await sha(String(form.get("invite")))).first<{ id: string }>();
+    const form = await parseForm(request);
+    const inviteCode = formField(form, "invite");
+    if (!inviteCode) return page("<p>Invite code not recognised.</p>", 401);
+    const owner = await env.DB.prepare("SELECT id FROM users WHERE invite_hash = ?").bind(await sha(inviteCode)).first<{ id: string }>();
     if (!owner) return page("<p>Invite code not recognised.</p>", 401);
     const done = await env.DB.prepare("UPDATE devices SET user_id = ? WHERE user_code = ? AND user_id IS NULL AND expires_at > ?")
-      .bind(owner.id, String(form.get("code")), now()).run();
+      .bind(owner.id, formField(form, "code"), now()).run();
     return done.meta.changes ? page("<p>Device authorized. Return to your terminal.</p>") : page("<p>This login expired. Run <code>spyglass login</code> again.</p>", 400);
   }
 
   // Beta administration: create users and grant free balance. There is no payment yet.
   if (path.startsWith("/v1/admin/") && method === "POST") {
-    if (!env.ADMIN_SECRET || bearer(request) !== env.ADMIN_SECRET) throw new Fail(401, "not_authenticated", "Admin only.");
+    if (!env.ADMIN_SECRET || !await secretEqual(bearer(request), env.ADMIN_SECRET)) throw new Fail(401, "not_authenticated", "Admin only.");
     const input = await body<{ email?: string | null; user_id?: string; balance_usd?: number; credits?: number; ref: string; existing_account?: boolean }>(request);
     if (input.credits !== undefined)
       throw new Fail(410, "upgrade_required", "Credits are gone. Send balance_usd in dollars (0 for a link without a grant).");
@@ -1412,7 +1444,7 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
   if ((match = path.match(/^\/internal\/jobs\/(job_\w+)\/(inputs|outputs|done|progress)(?:\/(.+))?$/))) {
     const [, jobId, kind, rest] = match;
     const job = await env.DB.prepare("SELECT * FROM jobs WHERE id = ?").bind(jobId).first<Job>();
-    if (!job || job.callback_hash !== (await sha(bearer(request)))) throw new Fail(401, "not_authenticated", "Bad job secret.");
+    if (!job || !job.callback_hash || !await secretEqual(job.callback_hash, await sha(bearer(request)))) throw new Fail(401, "not_authenticated", "Bad job secret.");
     if (job.state !== "processing" && job.state !== "queued") throw new Fail(409, "not_running", `Job is ${job.state}.`);
     const name = rest ? decodeURIComponent(rest) : "";
     // The runner's first contact ends the queue stage: dispatch, Modal
@@ -1844,9 +1876,16 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
     // completed attempt knows its files and evidence expired and may
     // start a new attempt.
     if (job.purged_at) {
-      if ((action === "result" || action === "evidence") && method === "GET")
+      // An explicit DELETE claims purged_at but keeps the report: the job
+      // view still answers (reusable: false, reason purged), evidence was
+      // scrubbed by the delete itself, results are gone. A retention
+      // tombstone has no report and stays a bare idempotency record.
+      const explicitDelete = job.report !== null;
+      if (explicitDelete && !action && (method === "GET" || method === "DELETE")) { /* fall through */ }
+      else if (explicitDelete && action === "evidence" && method === "GET") { /* fall through: 404 below */ }
+      else if ((action === "result" || action === "evidence") && method === "GET")
         throw new Fail(410, "expired", "Results are deleted 24 hours after completion.");
-      throw new Fail(404, "not_found", "No such job.");
+      else throw new Fail(404, "not_found", "No such job.");
     }
     if (!action && method === "GET") return Response.json(await view(env, job));
     if (action === "evidence" && method === "GET" && !rest) {
@@ -1948,8 +1987,10 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
         // declared there rather than hidden. Persisted only when the runner
         // accepted; a failed dispatch leaves it null (transition_not_recorded).
         const dispatchedAtMs = Date.now();
-        const response = !target ? null : await fetch(target, {
-          method: "POST", headers: { authorization: `Bearer ${env.RUNNER_SECRET}`, "content-type": "application/json" },
+        if (!env.RUNNER_SECRET) console.error("RUNNER_SECRET is not configured; dispatch cannot authenticate.");
+        const response = !target || !env.RUNNER_SECRET ? null : await fetch(target, {
+          method: "POST", signal: AbortSignal.timeout(30_000),
+          headers: { authorization: `Bearer ${env.RUNNER_SECRET}`, "content-type": "application/json" },
           body: JSON.stringify({ id: jobId, api: url.origin, secret, files: files.map((f) => f.name), config: JSON.parse(job.config) }),
         }).catch(() => null);
         if (!response?.ok) await finish(env, job, "failed", 0, { error: "Could not reach the processing service. Nothing was charged." });
@@ -1987,14 +2028,33 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
     }
     if (!action && method === "DELETE") {
       if (!["completed", "failed", "cancelled"].includes(job.state)) throw new Fail(409, "still_running", "Cancel it first.");
-      // A discovery's inputs are a live annotate's inputs while that
-      // annotate is uploading/queued/processing: deleting them here would
-      // strand a job the user already authorised and paid to reserve.
-      const liveLink = await env.DB.prepare(
-        "SELECT id FROM jobs WHERE user_id = ? AND json_extract(config, '$.asset_job') = ? AND state IN ('uploading','queued','processing') LIMIT 1")
-        .bind(me.id, jobId).first<{ id: string }>();
-      if (liveLink) throw new Fail(409, "still_running",
-        `Discovery inputs are in use by annotate job ${liveLink.id}. Wait for it to finish, or cancel it first.`);
+      // Claim first, atomically, exactly like the retention sweep: setting
+      // purged_at is what a concurrent annotate creation loses against
+      // (its reservation guard requires purged_at IS NULL), and the
+      // NOT EXISTS live-link guard is what this delete loses against when
+      // the annotate was created first. A separate SELECT then purge()
+      // raced both ways and left the discovery reporting reusable with
+      // its inputs gone. Report/config stay: the job view keeps answering
+      // (evidence scrubbed below), while discoveries 404 and reuse is
+      // refused from the claim instant.
+      const claim = await env.DB.prepare(
+        `UPDATE jobs SET purged_at = ? WHERE id = ? AND user_id = ?
+         AND state IN ('completed','failed','cancelled') AND purged_at IS NULL
+         AND NOT EXISTS (SELECT 1 FROM jobs a WHERE a.user_id = ? AND json_extract(a.config, '$.asset_job') = ? AND a.state IN ('uploading','queued','processing'))`)
+        .bind(now(), jobId, me.id, me.id, jobId).run();
+      if (!claim.meta.changes) {
+        const current = await env.DB.prepare("SELECT purged_at FROM jobs WHERE id = ? AND user_id = ?")
+          .bind(jobId, me.id).first<{ purged_at: number | null }>();
+        if (!current?.purged_at) {
+          const liveLink = await env.DB.prepare(
+            "SELECT id FROM jobs WHERE user_id = ? AND json_extract(config, '$.asset_job') = ? AND state IN ('uploading','queued','processing') LIMIT 1")
+            .bind(me.id, jobId).first<{ id: string }>();
+          throw new Fail(409, "still_running",
+            `Discovery inputs are in use by annotate job ${liveLink?.id}. Wait for it to finish, or cancel it first.`);
+        }
+        // Already claimed by an earlier delete: idempotent, files already gone.
+        return Response.json({ ok: true });
+      }
       await purge(env, `${jobId}/`);
       // The rest of the report keeps its existing retention behaviour
       // (scrubbed by the scheduled sweep), but the evidence block holds
@@ -2032,6 +2092,11 @@ export default {
     }
   },
   async scheduled(_event, env) {
+    // One failing item must not starve every later sweep in the tick:
+    // each unit of work logs its job id and the tick continues.
+    const attempt = async (what: string, jobId: string, work: () => Promise<unknown>) => {
+      try { await work(); } catch (error) { console.error(`scheduled ${what} failed for ${jobId}:`, error); }
+    };
     // Per-state thresholds, matching reconcile exactly: one shared minimum
     // would fill the hundred slots with not-yet-stuck processing jobs and
     // delay genuinely stuck discover jobs behind them tick after tick.
@@ -2046,11 +2111,11 @@ export default {
     // inside a CPU-limited cron invocation, which times out mid-way and leaves
     // nothing recorded about what it reached. Oldest first, a hundred per tick,
     // so a backlog drains steadily instead of failing repeatedly.
-    for (const job of stuck.results) await reconcile(env, job);
+    for (const job of stuck.results) await attempt("reconcile", job.id, () => reconcile(env, job));
     const stranded = await env.DB.prepare("SELECT DISTINCT m.job_id AS id FROM multipart_uploads m JOIN jobs j ON j.id = m.job_id WHERE j.state IN ('completed','failed','cancelled') OR (j.state IN ('uploading','processing') AND j.updated_at < ?) OR (j.state = 'queued' AND j.updated_at < CASE WHEN json_extract(j.config, '$.kind') = 'discover' THEN ? ELSE ? END) LIMIT 100")
       .bind(now() - STUCK, now() - DISCOVER_QUEUE_LIMIT, now() - ANNOTATE_QUEUE_LIMIT).all<{ id: string }>();
     // Retry aborts without deleting a completed job's retained results just because one abort failed.
-    for (const job of stranded.results) await abortMultipartUploads(env, `${job.id}/`);
+    for (const job of stranded.results) await attempt("abort-multipart", job.id, () => abortMultipartUploads(env, `${job.id}/`));
     // Process a bounded batch every tick. Do not put an upper age bound here: after
     // a prolonged cron outage, jobs older than the R2 lifecycle backstop still need
     // their D1 metadata removed. Keep ledger rows as the durable billing audit.
@@ -2078,7 +2143,7 @@ export default {
       `SELECT id FROM jobs WHERE state IN ('completed','failed','cancelled') AND purged_at IS NULL AND updated_at < ?
        AND NOT ${assetInUse("jobs.id", "?")} ORDER BY updated_at LIMIT 100`)
       .bind(cutoff, cutoff).all<{ id: string }>();
-    for (const job of old.results) {
+    for (const job of old.results) await attempt("retention-purge", job.id, async () => {
       // Claim first, atomically: scrubbing to a purge-pending tombstone is
       // what an annotate creation racing this sweep loses against (its
       // reservation guard requires an unscrubbed discovery), and the
@@ -2090,21 +2155,23 @@ export default {
          WHERE id = ? AND state IN ('completed','failed','cancelled') AND purged_at IS NULL AND updated_at < ?
          AND NOT ${assetInUse("jobs.id", "?")}`)
         .bind(now(), job.id, cutoff, cutoff).run();
-      if (!claim.meta.changes) continue;
-      await purge(env, `${job.id}/`);
-      await env.DB.prepare("UPDATE jobs SET config = '{}' WHERE id = ? AND config = '{\"purge_pending\":true}'")
-        .bind(job.id).run();
-    }
+      if (!claim.meta.changes) return;
+      // purge_pending clears only on total success; a failed abort/delete
+      // leaves the marker for the pending retry below on the next tick.
+      if (await purge(env, `${job.id}/`))
+        await env.DB.prepare("UPDATE jobs SET config = '{}' WHERE id = ? AND config = '{\"purge_pending\":true}'")
+          .bind(job.id).run();
+    });
     // Retry file deletion for tombstones claimed by an earlier tick whose
     // purge did not finish. Deleting an empty prefix is a no-op.
     const pending = await env.DB.prepare(
       "SELECT id FROM jobs WHERE purged_at IS NOT NULL AND config = '{\"purge_pending\":true}' ORDER BY purged_at LIMIT 100")
       .all<{ id: string }>();
-    for (const job of pending.results) {
-      await purge(env, `${job.id}/`);
-      await env.DB.prepare("UPDATE jobs SET config = '{}' WHERE id = ? AND config = '{\"purge_pending\":true}'")
-        .bind(job.id).run();
-    }
+    for (const job of pending.results) await attempt("purge-retry", job.id, async () => {
+      if (await purge(env, `${job.id}/`))
+        await env.DB.prepare("UPDATE jobs SET config = '{}' WHERE id = ? AND config = '{\"purge_pending\":true}'")
+          .bind(job.id).run();
+    });
     // A tombstone is deleted once it has outlived another retention window
     // and no later attempt in its sequence remains; a chain of tombstones
     // unwinds one tick at a time from the highest attempt down. The grace

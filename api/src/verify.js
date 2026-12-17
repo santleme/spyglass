@@ -115,7 +115,9 @@ export async function verifyConcepts(ai, report, readFrame, onFailure = () => {}
         group.forEach((entry, i) => {
           const answer = response?.answers?.[`q${i}`];
           const probability = typeof answer === "number" ? answer : answer?.noul;
-          if (typeof probability !== "number") { fail(); return; }
+          // NaN/Infinity are numbers but not probabilities: NaN < THRESHOLD
+          // is false, which used to mark the concept verified.
+          if (!Number.isFinite(probability)) { fail(); return; }
           entry.checked += 1;
           entry.checks.push({ frame, probability });
           if (probability < THRESHOLD) entry.negatives += 1;
@@ -159,7 +161,7 @@ export async function verifyConcepts(ai, report, readFrame, onFailure = () => {}
     try {
       if (!report.evidence || typeof report.evidence !== "object"
           || Array.isArray(report.evidence))
-        report.evidence = { version: 1, verifier_rejections: [] };
+        report.evidence = { version: 1, frames: [], relations: [], verifier_rejections: [] };
       if (!Array.isArray(report.evidence.verifier_rejections))
         report.evidence.verifier_rejections = [];
       report.evidence.verifier_rejections.push(...rejections);
@@ -176,15 +178,20 @@ export async function verifyConcepts(ai, report, readFrame, onFailure = () => {}
         };
       }
       if (JSON.stringify(report.evidence).length > EVIDENCE_MAX_CHARS) {
+        // Rejections themselves can overflow the budget: keep as many as
+        // fit (newest last), declare the drop, never write past the cap.
+        const kept = [...rejections];
+        while (kept.length && JSON.stringify(kept).length > EVIDENCE_MAX_CHARS - 256) kept.shift();
         report.evidence = { version: 1, frames: [], relations: [],
-          verifier_rejections: rejections,
+          verifier_rejections: kept,
           degradation: { reason: "evidence_size_budget",
-            dropped: ["frames", "relations"],
+            dropped: kept.length < rejections.length
+              ? ["frames", "relations", "verifier_rejections"] : ["frames", "relations"],
             budget_chars: EVIDENCE_MAX_CHARS } };
       }
     } catch {
       try {
-        report.evidence = { version: 1, verifier_rejections: rejections,
+        report.evidence = { version: 1, frames: [], relations: [], verifier_rejections: rejections,
           degradation: { reason: "evidence_preservation_failed",
             dropped: ["frames", "relations"] } };
       } catch { /* delivery stands even if evidence cannot be written */ }
