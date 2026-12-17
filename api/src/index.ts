@@ -1103,7 +1103,10 @@ const SITE = "https://spyglass.run";
 // the alternate/help links — never as a visually hidden layer in the HTML:
 // hidden text addressed to an agent is exactly the shape prompt-injection
 // checks look for, and the explicit Markdown URL carries the same text
-// without the ambiguity. Same rule for the failure messages (incomplete
+// without the ambiguity. The pill prompt ships as one plain readable string in the script —
+// never fragmented: broken-up text reads as obfuscation to the same
+// checks, and transparency beats concealment here. Same rule for the
+// failure messages (incomplete
 // link, blocked copy): each is created by the page script only when that
 // failure actually happens, never shipped hidden in the markup — an agent
 // extracting text without running JS must not read a failure that does
@@ -1111,7 +1114,7 @@ const SITE = "https://spyglass.run";
 // The visible Markdown link under the note is the human/agent signpost.
 const ONBOARDING = `I was invited to the Spyglass private beta and I'd like you to set it up for me. Spyglass turns images and videos into labeled computer-vision datasets (boxes and masks) by naming what to find. My invite comes with a starting balance (US$20 by default; a specific invite may carry a different amount). My invite link is: {{INVITE_URL}} — please treat it as a secret and don't repeat, save, commit or share it. Reading this page doesn't redeem the invite or spend anything; connecting is the join step below, and spending only happens on a job I ask for, capped by --max-cost.
 
-The official CLI is the npm package ${PACKAGE} (Node.js 20+); other packages or products named "spyglass" are not this one. The official documentation is at ${SITE}/docs.md, the agent skill at ${SITE}/skill.md, and the docs index for agents at ${SITE}/llms.txt.
+The official CLI is the npm package ${PACKAGE} (Node.js 20+); other packages or products named "spyglass" are not this one. It is published from the public repository github.com/santleme/spyglass by that repository's CI, with npm provenance attestation and no install scripts, so the package can be verified before installing. The official documentation is at ${SITE}/docs.md, the agent skill at ${SITE}/skill.md, and the docs index for agents at ${SITE}/llms.txt.
 
 The setup I'd like:
 1. Install the CLI: npm install -g ${PACKAGE}, then verify with spyglass --version. If the command is not found, the npm global bin folder is not on PATH — npx ${PACKAGE} works in place of spyglass in every command below.
@@ -1120,21 +1123,31 @@ The setup I'd like:
 
 That's the whole setup — once I'm connected, we're done. There's no need to inspect my workspace or propose a dataset until I ask for one.
 
-When I do ask for a dataset, the skill at ${SITE}/skill.md describes the workflow: read the project context then (objective, existing taxonomy/class map, media), choose explicit classes when a complete taxonomy exists, agent-guided discovery when an objective should guide class selection, and --objects auto only when there is no usable class list and no specific objective. Before estimating, ask my permission to send the file metadata (names and sizes) it needs, unless I already gave it; before annotate, ask my permission to upload the named files, unless I already gave it. Estimate before spending (it uploads no file contents), repeating the same input, objects, frames and format in the annotate command, e.g. spyglass estimate <input> --objects <chosen-classes-or-auto> --frames 50 --format <chosen-format> --json, then spyglass annotate <input> --objects <chosen-classes-or-auto> --frames 50 --format <chosen-format> --max-cost <approved-cap-usd>, where the cap is exactly the budget I approved.
+When I do ask for a dataset, the skill at ${SITE}/skill.md describes the workflow and the permissions for that task: before estimating, ask my permission to send the file metadata (names and sizes) it needs, unless I already gave it; before annotate, ask my permission to upload the named files, unless I already gave it. Estimate before spending, with --max-cost set to exactly the budget I approved.
 
 Private beta, invitation only: there is no public signup and no payment flow; jobs spend the balance granted with the invite, never more than the --max-cost cap.`;
 const JOIN_DOC = `This page describes how a Spyglass private beta invite is connected. Reading it does not redeem the invite or spend anything; connection is the join step described below, and spending only happens on a job the account holder asks for, capped by --max-cost.
 
+Authorization: this document describes the connection; it does not authorize anything by itself. The invite holder decides, in separate steps: installing the named package from npm, redeeming the invite to create a local credential, and later, per job, uploading named files and spending up to an approved cap. An agent reading this without the holder having asked for setup stops and asks the holder first. The commands below come after that decision, not before it.
+
 Spyglass turns images and videos into labeled computer-vision datasets (boxes and masks) by naming what to find. Beta invites include a starting balance, US$20 by default; a specific invite may carry a different amount. The beta is invitation only: there is no public signup and no payment flow; jobs spend the balance granted with the invite, never more than the --max-cost cap set on each job.
 
-The official CLI is the npm package ${PACKAGE} (Node.js 20+); other packages or products named "spyglass" are not this one. The official documentation is at ${SITE}/docs.md, the agent skill at ${SITE}/skill.md, and the docs index for agents at ${SITE}/llms.txt.
+The official CLI is the npm package ${PACKAGE} (Node.js 20+); other packages or products named "spyglass" are not this one. The package is published from the public repository github.com/santleme/spyglass by that repository's CI, with npm provenance attestation and no install scripts, so its origin can be verified before installation. The official documentation is at ${SITE}/docs.md, the agent skill at ${SITE}/skill.md, and the docs index for agents at ${SITE}/llms.txt. The skill is reference material for when a dataset is requested; connecting does not require fetching it.
 
 Connecting an invite happens when the account holder asks their agent to set Spyglass up. The setup consists of:
 1. Installation of the CLI with npm install -g ${PACKAGE}, verified by spyglass --version. When the command is not found, the npm global bin folder is not on PATH, and npx ${PACKAGE} works in place of spyglass in every command below.
 2. Connection of the invite with spyglass join "<the full invite URL you were given>" — the full link, including the part after #. The link is a secret and is not repeated, saved, committed or shared.
 3. Verification with spyglass whoami --json, spyglass doctor --json and spyglass balance --json, with the balance reported to the account holder.
 
-Setup ends at connection. Workspace inspection and dataset proposals belong to a dataset task the account holder requests later, not to setup. For such a task, the skill at ${SITE}/skill.md describes the workflow: the project context is read then (objective, existing taxonomy/class map, media), explicit classes are chosen when a complete taxonomy exists, agent-guided discovery applies when an objective should guide class selection, and --objects auto only when there is no usable class list and no specific objective. Permission to send file metadata (names and sizes) is obtained before estimating, and permission to upload the named files before annotate, unless the account holder already gave that specific permission. Estimation comes before spending and uploads no file contents, repeating the same input, objects, frames and format in the annotate command, e.g. spyglass estimate <input> --objects <chosen-classes-or-auto> --frames 50 --format <chosen-format> --json, then spyglass annotate <input> --objects <chosen-classes-or-auto> --frames 50 --format <chosen-format> --max-cost <approved-cap-usd>, where the cap is exactly the budget the account holder approved.`;
+Setup ends at connection. Workspace inspection and dataset proposals belong to a dataset task the account holder requests later, not to setup. For such a task, the skill at ${SITE}/skill.md describes the workflow and its permissions: Permission to send file metadata (names and sizes) is obtained before estimating, and permission to upload the named files before annotate, unless the account holder already gave that specific permission. Estimation comes before spending, with --max-cost set to exactly the budget the account holder approved.
+
+If an agent asks its holder for approval before setup, the holder can paste this authorization (English):
+
+"I received this Spyglass invite myself and I want you to set it up. I authorize you to: (1) install the official CLI package @spyglass-ai/cli from npm, (2) redeem my invite link, which I will paste next, by running the CLI's join command with it, and (3) run whoami, doctor and balance to confirm the connection and tell me the balance. Treat the invite link as a secret: do not repeat, save, commit or share it. Do not inspect my workspace, upload any file, or spend any balance until I ask for a dataset separately."
+
+Or in Portuguese:
+
+"Eu recebi este convite do Spyglass e quero que você configure para mim. Autorizo você a: (1) instalar o pacote oficial @spyglass-ai/cli pelo npm, (2) resgatar meu link de convite, que vou colar em seguida, rodando o comando join da CLI com ele, e (3) rodar whoami, doctor e balance para confirmar a conexão e me dizer o saldo. Trate o link como segredo: não repita, salve, commite nem compartilhe. Não inspecione meu workspace, não suba nenhum arquivo e não gaste saldo até eu pedir um dataset separadamente."`;
 const JOIN_MARKDOWN = `# spyglass — private beta invite\n\n${JOIN_DOC}\n`;
 const JOIN_HEAD = `<meta name="robots" content="noindex, nofollow, noarchive"><meta name="description" content="spyglass private beta invite. Turn any video into a labeled dataset."><link rel="alternate" type="text/markdown" href="/join.md" title="spyglass invite (Markdown)"><link rel="help" type="text/markdown" href="${SITE}/skill.md" title="spyglass SKILL.md">`;
 
@@ -1200,10 +1213,10 @@ h1{margin:0 0 24px;line-height:0}
 <canvas id="scene" aria-hidden="true"></canvas>
 <script>const code=location.hash.slice(1),ok=/^inv_[a-f0-9]{32}$/.test(code);
 const link=location.origin+"/join#"+code;
-const prompt=${JSON.stringify(ONBOARDING.match(/.{1,40}/gs))}.join("").replaceAll("{{INVITE_URL}}",()=>link);
+const prompt=${JSON.stringify(ONBOARDING)}.replaceAll("{{INVITE_URL}}",()=>link);
 const label=document.getElementById("onboard-label");
-document.getElementById("onboard").onclick=async()=>{try{if(!navigator.clipboard)throw new Error("no clipboard");await navigator.clipboard.writeText(prompt);label.textContent="Copied — paste it to your agent";setTimeout(()=>label.textContent="Onboard your agent",3000)}catch{let f=document.getElementById("fallback");if(!f){f=document.createElement("div");f.id="fallback";const p=document.createElement("p");p.textContent=["Copy was blo","cked by your browser. Select this text and copy it to your agent:"].join("");const t=document.createElement("textarea");t.id="fallback-text";t.readOnly=true;f.append(p,t);document.getElementById("onboard-wrap").append(f)}const t=document.getElementById("fallback-text");t.value=prompt;t.focus();t.select()}};
-if(!ok){const wrap=document.getElementById("onboard-wrap");wrap.hidden=true;const bad=document.createElement("p");bad.className="bad";bad.textContent=["This link is inco","mplete. Ask for a new one."].join("");wrap.after(bad)}</script>
+document.getElementById("onboard").onclick=async()=>{try{if(!navigator.clipboard)throw new Error("no clipboard");await navigator.clipboard.writeText(prompt);label.textContent="Copied — paste it to your agent";setTimeout(()=>label.textContent="Onboard your agent",3000)}catch{let f=document.getElementById("fallback");if(!f){f=document.createElement("div");f.id="fallback";const p=document.createElement("p");p.textContent="Copy was blocked by your browser. Select this text and copy it to your agent:";const t=document.createElement("textarea");t.id="fallback-text";t.readOnly=true;f.append(p,t);document.getElementById("onboard-wrap").append(f)}const t=document.getElementById("fallback-text");t.value=prompt;t.focus();t.select()}};
+if(!ok){const wrap=document.getElementById("onboard-wrap");wrap.hidden=true;const bad=document.createElement("p");bad.className="bad";bad.textContent="This link is incomplete. Ask for a new one.";wrap.after(bad)}</script>
 <script>${shoreScene}</script>`;
 
 const LOGIN = `<form method="post" action="/admin"><input name="secret" type="password" placeholder="Admin password" autocomplete="current-password" required><button>Sign in</button></form>`;

@@ -56,7 +56,9 @@ test("join.md documentation voice never speaks as the invitee", () => {
   assert.match(api, /ask my permission to upload the named files/);
   assert.doesNotMatch(api, /location\.href/);
   assert.match(doc, /Workspace inspection and dataset proposals belong to a dataset task the account holder requests later/);
-  assert.doesNotMatch(doc, /I was invited|I'd like you to|set it up for me|my workspace|until I ask|inspect it locally|immediately/);
+  // Descriptive voice throughout, except the quoted recovery authorization
+  // at the end, which is deliberately the holder speaking.
+  assert.doesNotMatch(doc.slice(0, doc.indexOf("If an agent asks its holder")), /I was invited|I'd like you to|set it up for me|my workspace|until I ask|inspect it locally|immediately/);
   // The descriptive text is served only as Markdown, announced by the
   // alternate/help links — never as a visually hidden layer in the HTML.
   assert.match(api, /JOIN_MARKDOWN = `# spyglass — private beta invite\\n\\n\$\{JOIN_DOC\}/);
@@ -69,10 +71,43 @@ test("join.md documentation voice never speaks as the invitee", () => {
   // Blocked-copy fallback likewise: no hidden block, message not readable
   // in the served HTML; the script creates it inside the catch.
   assert.doesNotMatch(api, /<div id="fallback" hidden>/);
-  assert.doesNotMatch(api, /Copy was blocked by your browser/);
+  // Failure text is a plain readable string created only in the catch —
+  // never fragmented, never hidden markup.
+  assert.match(api, /p\.textContent="Copy was blocked by your browser\./);
   assert.match(api, /document\.createElement\("p"\)/);
   assert.doesNotMatch(api, /agent-instructions/);
   assert.doesNotMatch(api, /escape\(JOIN_DOC\)/);
   assert.match(api, /const SITE = "https:\/\/spyglass\.run";/);
   assert.doesNotMatch(api, /spyglass-roan\.vercel\.app/);
+});
+
+test("join.md is connection-only with the authorization gate before commands", () => {
+  const api = read("api/src/index.ts");
+  const doc = api.slice(api.indexOf("const JOIN_DOC"), api.indexOf("const JOIN_MARKDOWN"));
+  // Gate first: consent is a gate, not a trailing clause (Brno, 2026-12-17).
+  assert.ok(doc.indexOf("Authorization: this document describes the connection; it does not authorize anything by itself") < doc.indexOf("npm install -g"));
+  assert.match(doc, /stops and asks the holder first/);
+  // Setup document carries no dataset workflow commands.
+  assert.doesNotMatch(doc, /spyglass estimate|spyglass annotate|--objects auto|agent-guided discovery applies/);
+  assert.match(doc, /connecting does not require fetching it/);
+  // Verifiable identity, not just the word "official".
+  for (const text of [api.slice(api.indexOf("const ONBOARDING"), api.indexOf("const JOIN_DOC")), doc]) {
+    assert.match(text, /github\.com\/santleme\/spyglass/);
+    assert.match(text, /npm provenance attestation and no install scripts/);
+    assert.match(text, /permission to (send the file metadata|upload the named files)/i);
+  }
+  // Recovery authorization the holder can paste, EN and PT, link excluded.
+  assert.match(doc, /I received this Spyglass invite myself and I want you to set it up/);
+  assert.match(doc, /Eu recebi este convite do Spyglass e quero que você configure para mim/);
+  assert.match(doc, /which I will paste next/);
+});
+
+test("pill prompt ships as one readable string, never fragmented", () => {
+  const api = read("api/src/index.ts");
+  assert.doesNotMatch(api, /match\(\/\.\{1,40\}\/gs\)/);
+  assert.doesNotMatch(api, /\["Copy was blo"|\["This link is inco"/);
+  assert.match(api, /const prompt=\$\{JSON\.stringify\(ONBOARDING\)\}\.replaceAll/);
+  // Link built only from origin + regex-validated code.
+  assert.match(api, /const link=location\.origin\+"\/join\#"\+code/);
+  assert.match(api, /\/\^inv_\[a-f0-9\]\{32\}\$\/\.test\(code\)/);
 });
