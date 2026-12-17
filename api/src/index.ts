@@ -38,7 +38,7 @@ export interface Env {
 // because the admin page was opened there.
 const API_ORIGIN = "https://api.spyglass.run";
 // A hosted job may produce at most this many frames; the engine bound it with a
-// 15-minute runner timeout (engine/modal_app.py) and no retries, so a bigger
+// hard runner timeout (60 minutes annotate, 20 discover) and no retries, so a bigger
 // job could not finish and would be billed for work thrown away. The local
 // engine accepts more (engine/spyglass_engine/pipeline.py MAX_FRAMES = 5000)
 // because a local run has no wall clock and no one else's capacity to respect.
@@ -1876,11 +1876,13 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
     // completed attempt knows its files and evidence expired and may
     // start a new attempt.
     if (job.purged_at) {
-      // An explicit DELETE claims purged_at but keeps the report: the job
-      // view still answers (reusable: false, reason purged), evidence was
-      // scrubbed by the delete itself, results are gone. A retention
-      // tombstone has no report and stays a bare idempotency record.
-      const explicitDelete = job.report !== null;
+      // An explicit DELETE claims purged_at but keeps config/report: the
+      // job view still answers (reusable: false, reason purged), evidence
+      // was scrubbed by the delete itself, results are gone. A retention
+      // tombstone is the row whose config was scrubbed to purge_pending
+      // or {} — report alone cannot tell them apart, because a failed or
+      // cancelled job may never have had a report to keep.
+      const explicitDelete = job.config !== "{}" && job.config !== '{"purge_pending":true}';
       if (explicitDelete && !action && (method === "GET" || method === "DELETE")) { /* fall through */ }
       else if (explicitDelete && action === "evidence" && method === "GET") { /* fall through: 404 below */ }
       else if ((action === "result" || action === "evidence") && method === "GET")
@@ -2052,8 +2054,11 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
           throw new Fail(409, "still_running",
             `Discovery inputs are in use by annotate job ${liveLink?.id}. Wait for it to finish, or cancel it first.`);
         }
-        // Already claimed by an earlier delete: idempotent, files already gone.
-        return Response.json({ ok: true });
+        // Already claimed by an earlier delete. Fall through and purge
+        // again instead of answering ok on faith: if that first purge
+        // threw after the claim, its files and evidence are still here,
+        // and this retry is the only path that removes them. Purging an
+        // empty prefix is a no-op, so the common retry stays cheap.
       }
       await purge(env, `${jobId}/`);
       // The rest of the report keeps its existing retention behaviour
@@ -2133,12 +2138,12 @@ export default {
     const cutoff = now() - RETENTION;
     // Drop private caption evidence on its own schedule. An asset-linked
     // annotate may still need the discovery's inputs, but never its evidence.
-    await env.DB.prepare(`UPDATE jobs SET report = json_remove(report, '$.evidence')
+    await attempt("evidence-scrub", "-", () => env.DB.prepare(`UPDATE jobs SET report = json_remove(report, '$.evidence')
       WHERE id IN (SELECT id FROM jobs WHERE state IN ('completed','failed','cancelled')
         AND purged_at IS NULL AND updated_at <= ? AND report IS NOT NULL
         AND json_extract(config, '$.kind') = 'discover'
         AND json_type(report, '$.evidence') IS NOT NULL ORDER BY updated_at LIMIT 100)`)
-      .bind(cutoff).run();
+      .bind(cutoff).run());
     const old = await env.DB.prepare(
       `SELECT id FROM jobs WHERE state IN ('completed','failed','cancelled') AND purged_at IS NULL AND updated_at < ?
        AND NOT ${assetInUse("jobs.id", "?")} ORDER BY updated_at LIMIT 100`)
@@ -2176,7 +2181,7 @@ export default {
     // and no later attempt in its sequence remains; a chain of tombstones
     // unwinds one tick at a time from the highest attempt down. The grace
     // window keeps the key answering while a retry sequence is still moving.
-    await env.DB.prepare(
+    await attempt("tombstone-delete", "-", () => env.DB.prepare(
       `DELETE FROM jobs WHERE purged_at IS NOT NULL AND purged_at < ?
        AND NOT (
          length(request_key) BETWEEN 64 AND 67
@@ -2186,10 +2191,12 @@ export default {
            AND length(substr(s.request_key, 66)) BETWEEN 1 AND 2
            AND substr(s.request_key, 66) NOT GLOB '*[^0-9]*'
            AND CAST(substr(s.request_key, 66) AS INTEGER) > CAST(CASE WHEN length(jobs.request_key) = 64 THEN '0' ELSE substr(jobs.request_key, 66) END AS INTEGER)))`)
-      .bind(now() - RETENTION).run();
-    await env.DB.prepare("DELETE FROM devices WHERE expires_at < ?").bind(now()).run();
+      .bind(now() - RETENTION).run());
+    await attempt("device-cleanup", "-", () =>
+      env.DB.prepare("DELETE FROM devices WHERE expires_at < ?").bind(now()).run());
     const minute = Math.floor(now() / 60);
-    await env.DB.prepare("DELETE FROM hits WHERE (CAST(substr(key, 1, instr(key, ':') - 1) AS INTEGER) > 0 AND CAST(substr(key, 1, instr(key, ':') - 1) AS INTEGER) < ?) OR (CAST(substr(key, 1, instr(key, ':') - 1) AS INTEGER) = 0 AND rowid < (SELECT MAX(rowid) - 10000 FROM hits))")
-      .bind(minute).run();
+    await attempt("hits-cleanup", "-", () =>
+      env.DB.prepare("DELETE FROM hits WHERE (CAST(substr(key, 1, instr(key, ':') - 1) AS INTEGER) > 0 AND CAST(substr(key, 1, instr(key, ':') - 1) AS INTEGER) < ?) OR (CAST(substr(key, 1, instr(key, ':') - 1) AS INTEGER) = 0 AND rowid < (SELECT MAX(rowid) - 10000 FROM hits))")
+        .bind(minute).run());
   },
 } satisfies ExportedHandler<Env>;

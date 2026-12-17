@@ -2644,3 +2644,17 @@ test("scheduled tick continues past a failing item", async () => {
   assert.equal(sqlQuery(`SELECT COUNT(*) AS n FROM devices WHERE device_hash = 'cron-dead-${run}'`)[0].n, 0,
     "device cleanup ran despite the failing reconcile");
 });
+
+test("DELETE of a failed job without a report stays readable and idempotent", async () => {
+  const { token } = await account("delete-failed", 100);
+  const { data: job } = await create(token, "delete-failed-job");
+  // A failed job often has no report; the explicit-delete claim must not
+  // turn it into a retention tombstone that 404s its own view and retry.
+  sql(`UPDATE jobs SET state = 'failed', report = NULL, error = 'boom' WHERE id = '${job.id}'`);
+  assert.equal((await call(`/v1/jobs/${job.id}`, { method: "DELETE", token })).status, 200);
+  const view = await call(`/v1/jobs/${job.id}`, { token });
+  assert.equal(view.status, 200, "explicitly deleted failed job still answers its view");
+  assert.equal(view.data.state, "failed");
+  assert.equal((await call(`/v1/jobs/${job.id}`, { method: "DELETE", token })).status, 200,
+    "second delete is idempotent, not 404");
+});
