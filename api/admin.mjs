@@ -1,5 +1,8 @@
 #!/usr/bin/env node
-// Approve a beta request:  SPYGLASS_API=https://... ADMIN_SECRET=... node api/admin.mjs invite person@example.com 20
+// Approve a beta request:  ADMIN_SECRET=... node api/admin.mjs invite person@example.com 20
+// Talks to https://api.spyglass.run by default; set SPYGLASS_API only for a
+// local dev server. The invite link it prints is always on the canonical
+// host, wherever the request was sent.
 // The amount is US dollars of free balance; 0 issues a new link without granting.
 // An email that already has an account is refused, so a fresh invite can
 // never silently land on someone's existing balance and history. Add
@@ -12,7 +15,7 @@
 // the grant may already have landed, and retrying with --ref is the only
 // way to get the same link back without granting twice.
 const [command, email, balanceUsd, ...flags] = process.argv.slice(2);
-const api = process.env.SPYGLASS_API ?? "http://127.0.0.1:8787";
+const api = process.env.SPYGLASS_API ?? "https://api.spyglass.run";
 let existing = false, retryRef = null, valid = true;
 for (let i = 0; i < flags.length; i++) {
   if (flags[i] === "--existing") existing = true;
@@ -38,6 +41,6 @@ try {
   process.exit(1);
 }
 if (!response.ok) { console.error(`${data.error?.message ?? `HTTP ${response.status}`} (ref: ${ref})`); process.exit(1); }
-console.log(`${data.account_created ? "New account" : "Existing account"} for ${data.email}. Balance: $${data.balance_usd.toFixed(2)}. Ref: ${ref}`);
+console.log(`${data.replayed ? "Same issuance replayed — nothing granted again" : data.account_created ? "NEW account created" : "EXISTING account topped up — not a fresh invite; balance and job history carry over"} for ${data.email}. Balance: $${data.balance_usd.toFixed(2)}. Ref: ${ref}`);
 if (data.link_replaced) console.log(data.message ?? "The grant landed, but a newer invite replaced this link while granting, so this link no longer works. Use the newest link; do not grant again to fix the link.");
 else console.log(data.emailed ? `Invite emailed to ${data.email}.` : `Send this to ${data.email}:\n\n${data.message}`);
