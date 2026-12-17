@@ -121,3 +121,20 @@ test("every next.config.ts link, header and rewrite target resolves", () => {
   for (const target of targets)
     assert.ok(existsSync(path.join(root, target)), `next.config.ts points at ${target}, which does not exist`);
 });
+
+test("rate-limit docs describe the Retry-After wait, not a fixed 30 seconds", () => {
+  // The CLI honours Retry-After clamped to 1-60s, falling back to 30 only
+  // when the header is missing or unusable (cli/src/index.ts retrySeconds).
+  // Docs once promised wait_seconds was always 30; keep them honest.
+  for (const page of ["public/docs/cli-reference.md", "public/docs/troubleshooting.md"]) {
+    const text = read(page);
+    assert.match(text, /Retry-After/, `${page} must name the Retry-After header`);
+    // (?!\d) so a drifted "1–600" cannot satisfy the clamp by prefix, and
+    // the fallback clause is part of the contract, not decoration.
+    assert.match(text, /1–60(?!\d) seconds[ ;(]+30 when the header is missing or unusable/,
+      `${page} must state the 1-60 second clamp and the 30 second fallback`);
+    assert.doesNotMatch(text,
+      /always (?:30|thirty)|waits 30 ?s(?:econds)?\b|fixed (?:wait|at)|"wait_seconds": ?30\b/,
+      `${page} still promises a fixed 30 second wait`);
+  }
+});

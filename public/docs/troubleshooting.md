@@ -98,7 +98,7 @@ Exit code `2`. Use the direct link to the file. Web pages such as YouTube are no
 rate limited, waiting
 ```
 
-The CLI waits 30 seconds and retries read requests up to 3 times. If it still fails, wait a minute and run the command again.
+The CLI waits as long as the API's `Retry-After` header asks (1–60 seconds; 30 when the header is missing or unusable) and retries read requests up to 3 times. If it still fails, wait a minute and run the command again.
 
 ## Get more help
 

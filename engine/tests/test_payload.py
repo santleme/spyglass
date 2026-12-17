@@ -49,7 +49,18 @@ def test_unicode_space_in_file_name_passes_both_kinds():
     name = "Screenshot at 7.44.57\u202fPM.jpg"
     validate_job(mutated(ANNOTATE, ["files"], ["foto.jpg", name]), "annotate")
     validate_job(mutated(DISCOVER, ["files"], [name]), "discover")
-    validate_job(mutated(ANNOTATE, ["config", "objects"], ["red\u202fcar"]), "annotate")
+
+
+def test_unicode_space_in_class_or_prompt_is_refused_pre_spawn():
+    # pipeline.clean_object_specs requires str.isprintable() for classes and
+    # prompts, and the API/CLI reject U+202F there too. The guard must refuse
+    # at submit time instead of spawning a job that fails in the container.
+    # File names keep accepting it (test above).
+    for objects in (["red\u202fcar"],
+                    [{"class": "car", "prompt": "red\u202fcar"}],
+                    [{"class": "red\u202fcar", "prompt": "car"}]):
+        with pytest.raises(PayloadError):
+            validate_job(mutated(ANNOTATE, ["config", "objects"], objects), "annotate")
 
 
 def test_class_with_detection_prompt_passes():
@@ -93,6 +104,8 @@ def test_unknown_keys_are_forward_compatible():
     (mutated(ANNOTATE, ["config", "objects"], ["hand", "hand"]), "annotate"),
     (mutated(ANNOTATE, ["config", "objects"], ["x" * 101]), "annotate"),
     (mutated(ANNOTATE, ["config", "objects"], [{"class": "pcb", "prompt": "x"}, {"class": "pcb", "prompt": "y"}]), "annotate"),
+    (mutated(ANNOTATE, ["config", "objects"], [{"class": "a", "prompt": "board"}, {"class": "b", "prompt": "board"}]), "annotate"),
+    (mutated(ANNOTATE, ["config", "objects"], ["board", {"class": "b", "prompt": "board"}]), "annotate"),
     (mutated(ANNOTATE, ["config", "objects"], [{"class": "pcb", "prompt": "x" * 201}]), "annotate"),
     (mutated(ANNOTATE, ["config", "objects"], [{"class": "pcb", "prompt": ["x"]}]), "annotate"),
     (mutated(ANNOTATE, ["config", "objects"], [{"class": "pcb", "prompt": "x", "extra": 1}]), "annotate"),
