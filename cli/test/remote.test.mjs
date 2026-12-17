@@ -68,3 +68,110 @@ test("HTTPS cannot redirect to a public HTTP destination", async () => {
   );
   assert.equal(requests, 1);
 });
+
+// Fake-IP / sandboxed-agent DNS: every public hostname resolves locally to a
+// synthetic 198.18.0.0/15 address (measured: upload.wikimedia.org ->
+// 198.18.6.206 in the blind-test runtime, real records 208.80.153.240 /
+// 2620:0:860:ed1a::2:b). That used to reject every public media link.
+const resolveSynthetic = async () => [{ address: "198.18.6.206", family: 4 }];
+const verifyWikimedia = async () => ["208.80.153.240", "2620:0:860:ed1a::2:b"];
+
+test("a public HTTPS link behind synthetic fake-IP DNS is accepted after public-DNS verification", async () => {
+  const response = await fetchPublic(
+    new URL("https://upload.wikimedia.org/wikipedia/commons/movie.webm"),
+    resolveSynthetic,
+    async () => new Response("video bytes"),
+    verifyWikimedia,
+  );
+  assert.equal(await response.text(), "video bytes");
+});
+
+test("synthetic DNS is rejected when public DNS shows a private address, nothing, or cannot be checked", async () => {
+  for (const verifyHost of [
+    async () => ["10.0.0.8"],
+    async () => ["208.80.153.240", "169.254.169.254"],
+    async () => [],
+    async () => { throw new Error("DoH unreachable"); },
+  ]) {
+    let requests = 0;
+    await assert.rejects(
+      fetchPublic(new URL("https://media.example.org/movie.webm"), resolveSynthetic,
+        async () => { requests++; return new Response(); }, verifyHost),
+      (error) => error.code === "unsafe_url",
+    );
+    assert.equal(requests, 0);
+  }
+});
+
+test("synthetic DNS never legitimises a literal address or plain HTTP", async () => {
+  for (const link of ["https://198.18.6.206/movie.webm", "http://upload.wikimedia.org/movie.webm"]) {
+    let requests = 0;
+    await assert.rejects(
+      fetchPublic(new URL(link), resolveSynthetic,
+        async () => { requests++; return new Response(); }, verifyWikimedia),
+      (error) => error.code === "unsafe_url",
+    );
+    assert.equal(requests, 0);
+  }
+});
+
+test("mixed synthetic and private answers are rejected without verification", async () => {
+  let verified = 0;
+  await assert.rejects(
+    fetchPublic(new URL("https://media.example.org/movie.webm"),
+      async () => [{ address: "198.18.6.206", family: 4 }, { address: "192.168.1.8", family: 4 }],
+      async () => new Response(),
+      async () => { verified++; return ["93.184.216.34"]; }),
+    (error) => error.code === "unsafe_url",
+  );
+  assert.equal(verified, 0);
+});
+
+test("literal loopback, link-local and unique-local addresses are rejected", async () => {
+  for (const link of [
+    "https://127.0.0.1/movie.webm",
+    "https://169.254.169.254/latest/meta-data",
+    "https://[::1]/movie.webm",
+    "https://[fe80::1]/movie.webm",
+    "https://[fd00::1]/movie.webm",
+    "https://localhost/movie.webm",
+  ]) {
+    let requests = 0;
+    await assert.rejects(
+      fetchPublic(new URL(link), resolveSynthetic,
+        async () => { requests++; return new Response(); }, verifyWikimedia),
+      (error) => error.code === "unsafe_url",
+    );
+    assert.equal(requests, 0);
+  }
+});
+
+test("an HTTPS redirect to a host resolving privately is rejected before the second request", async () => {
+  let requests = 0;
+  const resolveByHost = async (hostname) => hostname === "internal.example.org"
+    ? [{ address: "10.0.0.8", family: 4 }]
+    : [{ address: "93.184.216.34", family: 4 }];
+  await assert.rejects(
+    fetchPublic(new URL("https://media.example.org/image.jpg"), resolveByHost, async () => {
+      requests++;
+      return Response.redirect("https://internal.example.org/secret.jpg", 302);
+    }),
+    (error) => error.code === "unsafe_url",
+  );
+  assert.equal(requests, 1);
+});
+
+test("a redirect into synthetic DNS still needs public-DNS verification", async () => {
+  let requests = 0;
+  const resolveByHost = async (hostname) => hostname === "cdn.example.org"
+    ? [{ address: "198.18.9.9", family: 4 }]
+    : [{ address: "93.184.216.34", family: 4 }];
+  await assert.rejects(
+    fetchPublic(new URL("https://media.example.org/image.jpg"), resolveByHost, async () => {
+      requests++;
+      return Response.redirect("https://cdn.example.org/image.jpg", 302);
+    }, async () => ["127.0.0.1"]),
+    (error) => error.code === "unsafe_url",
+  );
+  assert.equal(requests, 1);
+});

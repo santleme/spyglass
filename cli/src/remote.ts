@@ -29,7 +29,43 @@ function publicAddress(address: string) {
   return false;
 }
 
-async function assertPublicDestination(url: URL, resolveHost: typeof lookup) {
+// 198.18.0.0/15 is the RFC 2544 benchmarking range. Fake-IP proxies and
+// sandboxed agent runtimes answer every public hostname with a synthetic
+// address from this range and route by hostname (TUN interception or an
+// env-configured egress proxy), so the local answer says nothing about
+// whether the host is public. It is never accepted on its own: see below.
+function syntheticAddress(address: string) {
+  if (isIP(address) !== 4) return false;
+  const [a, b] = address.split(".").map(Number);
+  return a === 198 && (b === 18 || b === 19);
+}
+
+/**
+ * Ground truth for a hostname whose local resolver answered synthetically:
+ * its public A/AAAA records over DNS-over-HTTPS. Returns every address, or
+ * throws; callers fail closed on any error or empty answer.
+ */
+async function publicDnsAddresses(hostname: string): Promise<string[]> {
+  const answers = await Promise.all(["A", "AAAA"].map(async (type) => {
+    const response = await fetch(
+      `https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(hostname)}&type=${type}`,
+      { headers: { accept: "application/dns-json" }, signal: AbortSignal.timeout(10_000) },
+    );
+    if (!response.ok) throw new Error(`DNS-over-HTTPS answered ${response.status}`);
+    const body = await response.json() as { Answer?: { type: number; data: string }[] };
+    return (body.Answer ?? []).filter((record) => record.type === 1 || record.type === 28)
+      .map((record) => record.data);
+  }));
+  return answers.flat();
+}
+
+type Destination = { address: string } | { synthetic: true };
+
+async function assertPublicDestination(
+  url: URL,
+  resolveHost: typeof lookup,
+  verifyHost: (hostname: string) => Promise<string[]>,
+): Promise<Destination> {
   if (url.protocol !== "https:" && url.protocol !== "http:")
     throw new CliError("Media links and redirects must use HTTP or HTTPS.", 2, "unsafe_url");
   if (url.username || url.password) throw new CliError("Media links must not include embedded credentials.", 2, "unsafe_url");
@@ -42,9 +78,19 @@ async function assertPublicDestination(url: URL, resolveHost: typeof lookup) {
     try { addresses = (await resolveHost(hostname, { all: true, verbatim: true })).map(({ address }) => address); }
     catch { throw new CliError(`Could not resolve ${hostname}.`, 1, "network"); }
   }
-  if (!addresses.length || addresses.some((address) => !publicAddress(address)))
-    throw new CliError("The media link resolves to a local or private host.", 2, "unsafe_url");
-  return addresses;
+  if (addresses.length && addresses.every(publicAddress)) return { address: addresses[0] };
+  // Synthetic-resolver path: a hostname (never a literal address) whose every
+  // local answer is in 198.18.0.0/15. Accept only over HTTPS, where the
+  // certificate proves the endpoint is the named host, and only when public
+  // DNS independently shows the name resolving exclusively to public
+  // addresses. Anything else — private, empty, unverifiable — fails closed.
+  if (!isIP(hostname) && url.protocol === "https:" &&
+      addresses.length && addresses.every(syntheticAddress)) {
+    let verified: string[] = [];
+    try { verified = await verifyHost(hostname); } catch { /* fail closed below */ }
+    if (verified.length && verified.every(publicAddress)) return { synthetic: true };
+  }
+  throw new CliError("The media link resolves to a local or private host.", 2, "unsafe_url");
 }
 
 /**
@@ -79,13 +125,30 @@ export async function fetchPinned(url: URL, address: string) {
   });
 }
 
-/** Fetch a public URL while validating every redirect before following it. */
-export async function fetchPublic(url: URL, resolveHost: typeof lookup = lookup, fetcher?: (url: URL) => Promise<Response>) {
+/**
+ * Fetch a public URL while validating every redirect before following it.
+ * `verifyHost` is injectable for tests; production verifies synthetic-DNS
+ * hostnames against public DNS-over-HTTPS.
+ */
+export async function fetchPublic(
+  url: URL,
+  resolveHost: typeof lookup = lookup,
+  fetcher?: (url: URL) => Promise<Response>,
+  verifyHost: (hostname: string) => Promise<string[]> = publicDnsAddresses,
+) {
   for (let redirects = 0; ; redirects++) {
-    const addresses = await assertPublicDestination(url, resolveHost);
+    const destination = await assertPublicDestination(url, resolveHost, verifyHost);
     let response: Response;
-    try { response = fetcher ? await fetcher(url) : await fetchPinned(url, addresses[0]); }
-    catch (error) {
+    try {
+      response = fetcher ? await fetcher(url)
+        : "address" in destination ? await fetchPinned(url, destination.address)
+        // Synthetic DNS: pinning is meaningless (the local address is a
+        // proxy fiction, and the real one may be unreachable directly).
+        // Let the runtime route by hostname — env egress proxy or TUN —
+        // with redirects manual so every hop is revalidated above. The
+        // HTTPS certificate still proves the endpoint is the named host.
+        : await fetch(url, { redirect: "manual", headers: { "accept-encoding": "identity" } });
+    } catch (error) {
       if (error instanceof CliError) throw error;
       throw new CliError(`Could not download ${url.host}.`, 1, "network");
     }
@@ -97,7 +160,7 @@ export async function fetchPublic(url: URL, resolveHost: typeof lookup = lookup,
     const next = new URL(location, url);
     if (url.protocol === "https:" && next.protocol !== "https:")
       throw new CliError("Refusing an insecure redirect from HTTPS to HTTP.", 2, "unsafe_url");
-    await assertPublicDestination(next, resolveHost);
+    await assertPublicDestination(next, resolveHost, verifyHost);
     url.href = next.href;
   }
 }
