@@ -1,9 +1,29 @@
 // Creates or upgrades the local D1 database. schema.sql does not add columns to a table that already exists.
 import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
+
+// predev runs before `wrangler dev`: a missing required secret otherwise
+// fails silently — /admin renders a login form that can never succeed.
+// Warn loudly here, where the fix (cp .dev.vars.example .dev.vars) is
+// one command away. Keys only are read; values are never printed.
+{
+  const required = ["ADMIN_SECRET", "RUNNER_SECRET", "RUNNER_URL"];
+  const varsPath = join(root, ".dev.vars");
+  const present = new Set(existsSync(varsPath)
+    ? readFileSync(varsPath, "utf8").split("\n")
+        .map((line) => line.match(/^\s*([A-Z_][A-Z0-9_]*)\s*=\s*(\S.*)?$/)?.slice(1))
+        .filter((m) => m && m[1]).map((m) => m[0])
+    : []);
+  const missing = required.filter((name) => !present.has(name));
+  if (missing.length)
+    console.error(`\nWARNING: api/.dev.vars is missing required ${missing.join(", ")}.\n` +
+      "Without them /admin can never sign in and jobs cannot start.\n" +
+      "Fix: cp api/.dev.vars.example api/.dev.vars  (then fill in the values)\n");
+}
 const d1 = (...args) => {
   // Node runs Wrangler directly, with no shell that could split arguments (cmd.exe does on Windows).
   const run = spawnSync(process.execPath, [join(root, "node_modules/wrangler/bin/wrangler.js"), "d1", "execute", "spyglass", "--local", ...args], {

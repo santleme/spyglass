@@ -44,6 +44,10 @@ try {
   response = await fetch(`${api}/v1/admin/invites`, {
     method: "POST", headers: { authorization: `Bearer ${process.env.ADMIN_SECRET}` },
     body: JSON.stringify({ email, balance_usd: Number(balanceUsd), ref }),
+    // A black-holed connection must not hang forever after the ref is
+    // printed: 30s, then the catch below tells the operator to retry
+    // with --ref (the grant may already have landed).
+    signal: AbortSignal.timeout(30_000),
   });
   data = await response.json();
 } catch (error) {

@@ -1,0 +1,11 @@
+# Local development secrets for the API Worker. Copy to .dev.vars
+# (git-ignored) and fill in:  cp .dev.vars.example .dev.vars
+# Required — without these, /admin can never sign in and jobs cannot start:
+ADMIN_SECRET=
+RUNNER_SECRET=
+RUNNER_URL=http://127.0.0.1:8788/
+# Optional:
+# DISCOVER_URL=
+# INVITE_SECRET=
+# RESEND_API_KEY=
+# MAIL_FROM=
