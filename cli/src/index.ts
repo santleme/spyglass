@@ -408,6 +408,8 @@ async function collectApproved(input: string, expectFiles?: string) {
   return files;
 }
 
+const FALLBACK_PART_SIZE = 50 * 1024 ** 2;
+
 async function upload(jobId: string, file: { path: string; name: string; size: number; mtime?: number }) {
   // The bytes must still be the ones collect() approved: a file swapped or
   // touched between listing and upload is refused, never silently sent.
@@ -421,29 +423,54 @@ async function upload(jobId: string, file: { path: string; name: string; size: n
     method: "PUT", duplex: "half", headers: { "content-length": String(end - start + 1) },
     body: Readable.toWeb(createReadStream(file.path, { start, end })) as ReadableStream,
   })).json() as Promise<{ part: number; etag: string }>;
-  const size = 50 * 1024 ** 2; // must match the API's part size
-  if (file.size <= size) return void (await send(target, 0, file.size - 1));
-  const { upload_id, parts } = await json<{ upload_id: string; parts: number }>(target, {});
-  const id = encodeURIComponent(upload_id);
-  // Three parts in flight: each one is a separate HTTP request, and waiting for each round
-  // trip in turn leaves the link idle for most of a large upload. The parts land out of order
-  // and are put together by number, so they may be sent at once; failures still stop the job.
-  const done: { part: number; etag: string }[] = new Array(parts);
-  let next = 1, failed = false;
-  const worker = async () => {
-    while (!failed && next <= parts) {
-      const part = next++;
-      try {
-        done[part - 1] = await send(`${target}?upload_id=${id}&part=${part}`, (part - 1) * size, Math.min(part * size, file.size) - 1);
-        progress("upload_part", { file: file.name, part, parts }, `${file.name}: part ${part}/${parts}`);
-      } catch (error) {
-        failed = true;
-        throw error;
+  // The API owns the part size: it returns part_size when multipart begins,
+  // and the ranges below follow that value, never a local guess. The
+  // fallback only covers an older API that omits part_size (and the first
+  // single-PUT attempt); test/contract-consistency.test.mjs pins it to the
+  // API's current partBytes so the fallback cannot silently drift.
+  const multipart = async () => {
+    const started = await json<{ upload_id: string; part_size?: unknown; parts: number }>(target, {});
+    const { upload_id, parts } = started;
+    const declared = started.part_size;
+    const size = typeof declared === "number" && Number.isInteger(declared) && declared > 0
+      && Number.isInteger(parts) && parts >= 1 && Math.ceil(file.size / declared) === parts
+      ? declared
+      : FALLBACK_PART_SIZE;
+    // 10,000 is R2's multipart ceiling; a degenerate plan (tiny part_size,
+    // millions of parts) is refused before allocating or sending anything.
+    if (!Number.isInteger(parts) || parts < 1 || parts > 10_000 || Math.ceil(file.size / size) !== parts)
+      throw new CliError("The API returned an inconsistent multipart plan; nothing was uploaded for this file. Re-run the same command to resume.", 1, "network");
+    const id = encodeURIComponent(upload_id);
+    // Three parts in flight: each one is a separate HTTP request, and waiting for each round
+    // trip in turn leaves the link idle for most of a large upload. The parts land out of order
+    // and are put together by number, so they may be sent at once; failures still stop the job.
+    const done: { part: number; etag: string }[] = new Array(parts);
+    let next = 1, failed = false;
+    const worker = async () => {
+      while (!failed && next <= parts) {
+        const part = next++;
+        try {
+          done[part - 1] = await send(`${target}?upload_id=${id}&part=${part}`, (part - 1) * size, Math.min(part * size, file.size) - 1);
+          progress("upload_part", { file: file.name, part, parts }, `${file.name}: part ${part}/${parts}`);
+        } catch (error) {
+          failed = true;
+          throw error;
+        }
       }
-    }
+    };
+    await Promise.all(Array.from({ length: Math.min(3, parts) }, worker));
+    await json(`${target}?upload_id=${id}`, { parts: done });
   };
-  await Promise.all(Array.from({ length: Math.min(3, parts) }, worker));
-  await json(`${target}?upload_id=${id}`, { parts: done });
+  if (file.size > FALLBACK_PART_SIZE) return multipart();
+  try {
+    await send(target, 0, file.size - 1);
+  } catch (error) {
+    // The API shrank its part size below this file: it says use_parts, and
+    // multipart then follows the part_size it returns. Any other refusal
+    // is the real error and propagates untouched.
+    if (!(error instanceof BaseCliError) || error.code !== "use_parts") throw error;
+    await multipart();
+  }
 }
 
 const integer = (value: string) => {

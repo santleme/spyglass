@@ -65,3 +65,20 @@ test("every engine timing field declares why it is null before measurement", () 
   for (const [field, reason] of Object.entries(reasons))
     assert.ok(reason.trim().length > 3, `${field}: the unavailable reason is empty`);
 });
+
+/** A `name = N * 1024 ** 2` byte-size constant, evaluated. */
+function partSizeConstant(relative, pattern) {
+  const match = read(relative).match(pattern);
+  assert.ok(match, `${relative} no longer declares the part size in the expected shape; update this guard`);
+  return Number(match[1]) * 1024 ** Number(match[2]);
+}
+
+test("the CLI fallback part size matches the API partBytes", () => {
+  // The CLI follows the part_size the API returns; FALLBACK_PART_SIZE only
+  // covers an older API that omits it and the first single-PUT attempt.
+  // If the API constant moves and the fallback does not, that path breaks
+  // for already-published CLIs, so the two values are pinned together.
+  const api = partSizeConstant("api/src/index.ts", /partBytes: (\d+) \* 1024 \*\* (\d+)/);
+  const cli = partSizeConstant("cli/src/index.ts", /FALLBACK_PART_SIZE = (\d+) \* 1024 \*\* (\d+)/);
+  assert.equal(cli, api, "cli FALLBACK_PART_SIZE drifted from api LIMITS.partBytes");
+});
