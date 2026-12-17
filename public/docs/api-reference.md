@@ -52,11 +52,11 @@ spyglass balance
 | Method and path | Does |
 |---|---|
 | `GET /` | Service name, API version and documentation links. No authentication. |
-| `POST /v1/auth/invite` | Body `{"invite": "..."}`. Returns a token, the account `user_id`, its optional email label and its exact balance (`balance_micro`/`balance_usd`). Each invite link opens its own isolated account; an email label may be shared by several accounts or absent. |
+| `POST /v1/auth/invite` | Body `{"invite": "..."}`. Returns a token, the account `user_id`, its account email (`null` only on legacy accounts created without one) and its exact balance (`balance_micro`/`balance_usd`). Each email identifies one account; a new invite for the same email adds the grant to that account and replaces its link. |
 | `POST /v1/auth/device` | Starts a browser login. Returns `device_code`, `user_code` and `verification_url`. |
 | `POST /v1/auth/token` | Body `{"device_code": "..."}`. Returns a token once the login is confirmed. |
 | `POST /v1/auth/logout` | Revokes the current token. |
-| `GET /v1/me` | The account `user_id` and its optional email label (`null` when none was given). |
+| `GET /v1/me` | The account `user_id` and its email (`null` only on legacy accounts created without one). |
 | `GET /v1/balance` | The balance, its unit and recent ledger entries. |
 
 ### Estimates
@@ -93,7 +93,7 @@ Each entry in `objects` is a class name, or `{"class": "pcb", "prompt": "green b
 
 A file over 50 MB is uploaded in parts:
 
-1. `POST /v1/jobs/:id/files/:name` with `{}`. Returns `upload_id` and `parts`.
+1. `POST /v1/jobs/:id/files/:name` with `{}`. Returns `upload_id`, `part_size` and `parts`.
 2. `PUT /v1/jobs/:id/files/:name?upload_id=<id>&part=<n>` for each part. Each response returns a `part` number and an `etag`.
 3. `POST /v1/jobs/:id/files/:name?upload_id=<id>` with `{"parts": [...]}`, using the responses from step 2.
 

@@ -105,13 +105,64 @@ def test_blank_concepts_filtered_and_effective_prompts_distinct():
 
 
 def test_prompt_token_guard_rejects_what_the_encoder_would_truncate():
-    from spyglass_engine.model import MAX_PROMPT_TOKENS, check_prompt_tokens
+    from collections import OrderedDict
+
+    from spyglass_engine.model import MAX_PROMPT_TOKENS, Sam3, check_prompt_tokens
+    encoded = []
+
     class FakeTokenizer:
         def encode(self, text):
+            encoded.append(text)
             return text.split()  # one token per word, enough to pin the boundary
+
     check_prompt_tokens(FakeTokenizer(), [" ".join(["word"] * MAX_PROMPT_TOKENS)])
-    with pytest.raises(ValueError, match="model tokens"):
+    with pytest.raises(frames.InputError, match="model tokens") as exc:
         check_prompt_tokens(FakeTokenizer(), [" ".join(["word"] * (MAX_PROMPT_TOKENS + 1))])
+    assert isinstance(exc.value, ValueError)
+
+    # Cached concepts bypass re-tokenization on _language_outputs and validate_prompts.
+    encoded.clear()
+    model = object.__new__(Sam3)
+    model._tokenizer = FakeTokenizer()
+    model._language = OrderedDict([("cat", {"cached": True})])
+    assert model._language_outputs("cat") == {"cached": True}
+    model.validate_prompts(["cat"])
+    assert encoded == []
+
+    # Direct Sam3.__call__ validates before calling the image encoder.
+    image_encoded = []
+    model.torch = None
+    model.processor = None
+    model._encode_image = lambda pixels: image_encoded.append(pixels)
+    with pytest.raises(frames.InputError, match="model tokens"):
+        model(None, ["cat", " ".join(["word"] * (MAX_PROMPT_TOKENS + 1))])
+    assert image_encoded == []
+
+
+def test_annotate_validates_prompts_before_extracting_or_predicting(tmp_path, monkeypatch):
+    from spyglass_engine.model import MAX_PROMPT_TOKENS, check_prompt_tokens
+
+    selected = []
+    predicted = []
+    monkeypatch.setattr(frames, "select", lambda *args, **kwargs: selected.append(args))
+
+    class Tokenizer:
+        def encode(self, text):
+            return text.split()
+
+    class Predictor:
+        def validate_prompts(self, prompts):
+            check_prompt_tokens(Tokenizer(), prompts)
+
+        def __call__(self, image, concepts):
+            predicted.append(concepts)
+            return []
+
+    too_long = " ".join(["word"] * (MAX_PROMPT_TOKENS + 1))
+    with pytest.raises(frames.InputError, match="model tokens"):
+        annotate([tmp_path / "missing.jpg"], [{"class": "pcb", "prompt": too_long}], tmp_path / "out", Predictor(), "coco")
+    assert selected == []
+    assert predicted == []
 
 
 def test_plain_names_deliver_no_detection_block(images, tmp_path):
@@ -1229,7 +1280,7 @@ def test_sources_past_a_full_budget_are_skipped_without_probing(tmp_path, monkey
     # Only the served video was inspected; the other two were already
     # certain to be skipped once the budget was claimed.
     assert probed["probe_video"] == ["v0.mp4"]
-    assert set(probed["frame_times"]) == {"v0.mp4"}  # extraction re-scans the served video
+    assert probed["frame_times"] == ["v0.mp4"]  # extraction reuses the probe scan without re-running ffprobe
     assert failures == [{"source": "v1.mp4", "error": "skipped: max_frames reached"},
                         {"source": "v2.mp4", "error": "skipped: max_frames reached"}]
     # Unprobed sources are declared in the sampling block with no invented
@@ -1255,7 +1306,7 @@ def test_probing_continues_past_an_unreadable_source_until_the_budget_is_claimed
     # The unreadable file consumed no budget, so the next source was still
     # inspected and served; the one after it never was.
     assert probed["probe_video"] == ["broken.mp4", "good.mp4"]
-    assert set(probed["frame_times"]) == {"good.mp4"}
+    assert probed["frame_times"] == ["good.mp4"]
     assert [f["source"] for f in failures] == ["broken.mp4", "late.mp4"]
     assert failures[1]["error"] == "skipped: max_frames reached"
 
@@ -1279,6 +1330,58 @@ def test_images_past_a_full_budget_are_not_checked(tmp_path, monkeypatch):
     assert per_source["photo1.png"]["kind"] == "image"
     assert per_source["photo1.png"]["frames_allocated"] == 0
     assert per_source["late.mp4"]["duration_seconds"] is None
+
+
+def test_select_scans_frame_times_once_and_preserves_avi_duplicates(tmp_path, monkeypatch):
+    mp4 = tmp_path / "clip.mp4"
+    avi = tmp_path / "clip.avi"
+    mp4.write_bytes(b"")
+    avi.write_bytes(b"")
+    calls = []
+    single_pass_wanted = []
+
+    monkeypatch.setattr(frames, "probe_video", lambda path: (2.0, 1.0))
+
+    def fake_frame_times(path, fps):
+        calls.append(path.name)
+        if path.suffix == ".avi":
+            # Duplicate PTS 0.0 occupies decoded indices 0 and 1; timestamp 1.0 sits at index 2.
+            return ([0.0, 0.0, 1.0], True, 2.0)
+        return ([0.0, 1.0, 2.0], False, 2.0)
+
+    monkeypatch.setattr(frames, "frame_times", fake_frame_times)
+
+    def fake_extract(video, ts, target, threads):
+        target.write_bytes(b"jpg")
+        return True
+
+    def fake_single_pass(video, wanted, targets, duration, by_index):
+        single_pass_wanted.append((video.name, wanted, by_index))
+        for target in targets:
+            target.write_bytes(b"jpg")
+        return True
+
+    monkeypatch.setattr(frames, "extract", fake_extract)
+    monkeypatch.setattr(frames, "_extract_single_pass", fake_single_pass)
+
+    selected, failures, _, workdir = frames.select([mp4, avi], 4)
+    with workdir:
+        assert failures == []
+        assert len(selected) == 4
+    assert calls == ["clip.mp4", "clip.avi"]
+    assert single_pass_wanted == [("clip.avi", [1, 2], True)]
+
+
+def test_extract_frames_handles_unknown_cpu_count(tmp_path, monkeypatch):
+    monkeypatch.delenv("SPYGLASS_FFMPEG_THREADS", raising=False)
+    monkeypatch.setattr(frames.os, "cpu_count", lambda: None)
+    assert frames.decode_threads() is None  # single-pass keeps omitting -threads when unknown
+    seen_threads = []
+    monkeypatch.setattr(frames, "extract", lambda video, ts, target, threads: seen_threads.append(threads) or True)
+    ok = frames.extract_frames(tmp_path / "clip.mp4", [0.0], [tmp_path / "0.jpg"], 10.0, 30.0,
+                               probed_times=([0.0, 1.0], False))
+    assert ok == [True]
+    assert seen_threads == [1]
 
 
 def test_a_zero_budget_probes_nothing(tmp_path, monkeypatch):

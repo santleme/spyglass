@@ -3,8 +3,9 @@
 The model writes a dense grounded caption with each object phrase wrapped
 in ``<p>...</p>`` followed by mask tokens. We keep only the phrases: the
 mask count is unreliable (measured 101 masks for 8 phrases on one COCO
-image, 2026-12-13) and masks are SAM 3's job anyway. Phrases go through
-``concepts.aggregate_discoveries`` to become concept names.
+image, 2026-12-13) and masks are SAM 3's job anyway. Phrases pass through
+``SpanExtractor`` and ``concepts.aggregate_span_discoveries_with_evidence``
+to become concept names and the evidence block.
 """
 
 from __future__ import annotations
@@ -601,11 +602,12 @@ def discover(inputs, output, caption, extract, max_frames=MAX_SAMPLED_FRAMES, on
         "caption_failed": caption_failed,
         "images": sampled,
         "concepts": concepts,
-        # Internal evidence (phase 0 of the evidence contract): preserved
-        # in the stored report, stripped from every public surface by the
-        # API, and purged with the report. Concepts/candidates/suggested
-        # are computed exactly as before; this block only records what
-        # they were computed from, including what did not survive.
+        # Evidence block v1: stored with the report, stripped from the public
+        # report by the API, summarised compactly beside candidates on
+        # single-job views, served verbatim via GET /v1/jobs/:id/evidence, and
+        # purged on retention expiry or explicit delete. Concepts/candidates/
+        # suggested are computed independently; this block records what they
+        # were computed from, including what did not survive.
         "evidence": evidence,
         "frames": frame_names,
         "failures": failures,

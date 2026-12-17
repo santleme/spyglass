@@ -16,9 +16,11 @@ from .timings import measured, new_timings, unavailable
 MAX_CONCEPTS = 10
 # Local input sanity bound, not a billing or capacity rule: a local run has no
 # wall clock and no one else's worker to occupy. The hosted API is stricter
-# (LIMITS.frames = 2000 in api/src/index.ts) because a Modal job has a hard
-# 15-minute timeout with no retries, so a bigger job could not finish. The two
-# numbers differ on purpose; do not unify them without changing that timeout.
+# (LIMITS.frames = 2000 in api/src/index.ts) because Modal jobs run under a
+# hard timeout with no retries (60 minutes in modal_service.py, 15 minutes in
+# the modal_app.py experiment script, 20 minutes in discover_app.py), so a
+# bigger job could not finish. The two numbers differ on purpose; do not unify
+# them without changing that timeout.
 MAX_FRAMES = 5000
 DEFAULT_PREFETCH = 32
 DEFAULT_PREFETCH_BYTES = 512 * 1024 * 1024
@@ -458,6 +460,12 @@ def annotate(inputs, concepts, output, predict, fmt="coco", max_frames=500, inte
     output = Path(output)
     if output.exists() and any(output.iterdir()):
         raise frames.InputError(f"output directory is not empty: {output}")
+    # Fail before extracting frames or entering the per-frame try/except so an
+    # over-length prompt never burns video decode or image-encoding work and
+    # surfaces cleanly as InputError rather than failing every frame.
+    validate_prompts = getattr(predict, "validate_prompts", None)
+    if validate_prompts is not None:
+        validate_prompts(prompts)
 
     # Callers that need to inspect/transform selected frames (e.g. remote inference) can pass
     # the same selection through, avoiding a second video probe and decode pass.

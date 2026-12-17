@@ -10,15 +10,19 @@ import { fileURLToPath } from "node:url";
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 let server, api, scratch;
 let failImageDownload = false;
+let jobState = "completed";
+let requests = 0;
 const payload = Buffer.from("dataset image bytes");
 
 before(async () => {
   scratch = await mkdtemp(join(tmpdir(), "spyglass-cli-test-"));
   server = createServer((req, res) => {
+    requests += 1;
     if (req.headers.authorization !== "Bearer test-token") return res.writeHead(401).end();
     if (req.url === "/v1/jobs/job_test") return res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
-      id: "job_test", state: "completed", reserved_micro: 2_000, used_micro: 2_000, reserved_usd: 0.002, used_usd: 0.002, error: null,
-      report: { images: 1, objects: 1, failures: [] },
+      id: "job_test", state: jobState, reserved_micro: 2_000, used_micro: jobState === "completed" ? 2_000 : null,
+      reserved_usd: 0.002, used_usd: jobState === "completed" ? 0.002 : null, error: null,
+      report: jobState === "completed" ? { images: 1, objects: 1, failures: [] } : null,
     }));
     if (req.url === "/v1/jobs/job_test/result") return res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ files: ["images/000000.jpg"] }));
     if (req.url === "/v1/jobs/job_test/result/images%2F000000.jpg") {
@@ -225,4 +229,22 @@ syncBuiltinESMExports();\n`);
     assert.ok(warning?.path);
     assert.equal((await stat(warning.path)).isDirectory(), true);
   } finally { failImageDownload = false; }
+});
+
+test("download rejects an unusable output directory before waiting on a running job", async () => {
+  const occupied = join(scratch, "occupied-before-wait");
+  await mkdir(occupied);
+  await writeFile(join(occupied, "keep.txt"), "existing");
+  const filePath = join(scratch, "file-before-wait");
+  await writeFile(filePath, "not a dir");
+  const before = requests;
+  jobState = "queued";
+  try {
+    for (const target of [occupied, filePath]) {
+      const result = await runDownload(target, { SPYGLASS_WAIT_MINUTES: "0.05" });
+      assert.equal(result.code, 2, result.stdout + result.stderr);
+      assert.equal(JSON.parse(result.stdout).error.code, "output_not_empty");
+    }
+    assert.equal(requests, before, "download must not poll the job when the output path is unusable");
+  } finally { jobState = "completed"; }
 });

@@ -1338,7 +1338,7 @@
         "type": "object"
       },
       "EvidenceCompact": {
-        "description": "Compact discovery evidence beside candidates on a single-job view (omitted from the job list): only the delta candidates do not carry. Evidence, not decisions — nothing here merges, promotes or removes a candidate, and suggested/auto ranking ignore it. Absent on annotate jobs and on discoveries recorded before evidence existed; `available: false` when the stored block cannot be summarised (the detail endpoint still returns it).",
+        "description": "Compact discovery evidence beside candidates on a single-job view (omitted from the job list): only the delta candidates do not carry. Evidence, not decisions — nothing here merges, promotes or removes a candidate, and suggested/auto ranking ignore it. Absent on annotate jobs and on discoveries recorded before evidence existed; `available: false` when the stored block cannot be summarised (the detail endpoint still returns it when it is a JSON object, or 404 when malformed).",
         "properties": {
           "available": {
             "type": "boolean",
