@@ -258,7 +258,7 @@ const secretEqual = async (a: string, b: string) => {
 /** A malformed form body is the client's error, not a 500. */
 const parseForm = async (request: Request) => {
   try { return await request.formData(); }
-  catch { throw new Fail(400, "bad_form", "Body must be form data."); }
+  catch { throw new Fail(400, "bad_json", "Body must be form data."); }
 };
 const formField = (form: FormData, name: string) => {
   const value = form.get(name);
