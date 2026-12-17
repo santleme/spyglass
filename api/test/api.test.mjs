@@ -704,7 +704,7 @@ test("the join page is one onboard-your-agent pill that copies the prompt", asyn
   assert.match(page, /Onboard your agent/);
   const visible = page.replace(/<script>[\s\S]*?<\/script>/g, "");
   assert.doesNotMatch(visible, /Install the CLI/);
-  assert.doesNotMatch(page, /I was invited to the Spyglass private beta and I'd like you to set it up for me/, "first-person prompt is assembled in the browser, not served as readable text");
+  assert.doesNotMatch(visible, /I was invited to the Spyglass private beta and I'd like you to set it up for me/, "first-person prompt lives only in the copy script, never in visible markup");
   assert.doesNotMatch(page, /Prefer the terminal|Try it on your video/);
   const script = page.match(/<script>([\s\S]*?)<\/script>/)[1];
   const code = "inv_" + "a".repeat(32);
@@ -747,7 +747,8 @@ test("the join page is one onboard-your-agent pill that copies the prompt", asyn
   assert.doesNotMatch(copied, /PWNED|\$\(echo/, "malicious query never reaches the copied prompt");
   assert.match(copied, /ask my permission to send the file metadata/);
   assert.match(copied, /ask my permission to upload the named files/);
-  assert.match(copied, /--format <chosen-format>/);
+  assert.doesNotMatch(copied, /spyglass estimate|spyglass annotate/, "setup prompt carries no dataset workflow");
+  assert.match(copied, /--max-cost set to exactly the budget I approved/);
   assert.match(copied, /Reading this page doesn't redeem the invite or spend anything/);
   assert.match(copied, /no need to inspect my workspace or propose a dataset until I ask/);
   assert.doesNotMatch(copied, /contextual bootstrap|inspect it locally|If you are an AI agent/);
@@ -815,55 +816,50 @@ test("the invite HTML has no hidden agent layer; full setup lives at /join.md", 
     '<p class="doclink"><a href="/join.md">Setup documentation (Markdown)</a></p>',
     '<canvas id="scene" aria-hidden="true"></canvas>'])
     assert.ok(page.includes(visible), `visible page still shows: ${visible}`);
-  // The incomplete-link message is not in the raw HTML at all — not hidden
-  // by attribute, not readable in the script. The page script creates it
-  // only when the fragment is not a valid invite (proven in the pill test),
-  // so text extraction without JS never reports a failure on a valid link.
-  assert.doesNotMatch(page, /This link is incomplete\. Ask for a new one\./,
-    "incomplete message absent from the raw HTML");
+  // The incomplete-link message is not in the visible markup — the page
+  // script creates it only when the fragment is not a valid invite (proven
+  // in the pill test), so the rendered page never reports a failure on a
+  // valid link. It is a readable string in the script by design: fragmenting
+  // it read as obfuscation to agent safety layers.
+  const visibleMarkup = page.replace(/<script>[\s\S]*?<\/script>/g, "");
+  assert.doesNotMatch(visibleMarkup, /This link is incomplete\. Ask for a new one\./,
+    "incomplete message absent from the visible markup");
   assert.doesNotMatch(page, /id="bad"|class="bad"[^>]*hidden/, "no hidden incomplete-message element");
-  // Same for the blocked-copy fallback: no hidden block in the markup and
-  // the message is not readable in the raw HTML — the script creates the
-  // block inside the catch, only after a copy actually fails (proven in
-  // the pill test), so extraction without JS never reports a copy failure
-  // that never happened.
-  assert.doesNotMatch(page, /Copy was blocked by your browser/,
-    "blocked-copy message absent from the raw HTML");
+  // Same for the blocked-copy fallback: no hidden block in the markup; the
+  // script creates it inside the catch, only after a copy actually fails
+  // (proven in the pill test), so the rendered page never reports a copy
+  // failure that never happened.
+  assert.doesNotMatch(visibleMarkup, /Copy was blocked by your browser/,
+    "blocked-copy message absent from the visible markup");
   assert.doesNotMatch(page, /<div id="fallback"|<textarea id="fallback-text"/,
     "no fallback block shipped in the markup");
   const doc = (await (await fetch(API + "/join.md")).text())
     .replace(/^# spyglass \u2014 private beta invite\n\n/, "").replace(/\n$/, "");
   for (const needle of ["npm install -g @spyglass-ai/cli", "spyglass --version", "npx @spyglass-ai/cli",
     'spyglass join "<the full invite URL you were given>"', "spyglass whoami --json", "spyglass doctor --json",
-    "spyglass estimate", "https://spyglass.run/docs.md", "https://spyglass.run/skill.md",
+    "https://spyglass.run/docs.md", "https://spyglass.run/skill.md",
     "https://spyglass.run/llms.txt", "private beta", "starting balance, US$20 by default",
     "Permission to send file metadata", "permission to upload the named files"])
     assert.ok(doc.includes(needle), `join.md mentions ${needle}`);
   assert.doesNotMatch(doc, /spyglass-roan\.vercel\.app/);
-  // Estimate and annotate examples must repeat identical parameters (SKILL.md rule),
-  // and the cap is a placeholder for the approved budget, never a literal amount.
-  const params = (command) => {
-    const line = doc.match(new RegExp(`spyglass ${command} <input> ([^.]+)`))[1];
-    return Object.fromEntries([...line.matchAll(/--([\w-]+) ([^\s,]+)/g)].map((m) => [m[1], m[2]]));
-  };
-  const estimate = params("estimate"), annotate = params("annotate");
-  for (const key of ["objects", "frames"])
-    assert.equal(estimate[key], annotate[key], `estimate and annotate examples share --${key}`);
-  assert.equal(annotate["max-cost"], "<approved-cap-usd>", "cap is the approved-budget placeholder");
-  assert.doesNotMatch(doc, /--max-cost [\d.]/, "no literal --max-cost amount to copy");
+  // Connection-only document: no dataset workflow commands, and the
+  // authorization gate comes before any command (Brno, 2026-12-17).
+  assert.doesNotMatch(doc, /spyglass estimate|spyglass annotate|--objects auto|agent-guided discovery applies/);
+  assert.ok(doc.indexOf("Authorization: this document describes the connection") < doc.indexOf("npm install -g"),
+    "authorization gate precedes commands");
+  assert.match(doc, /npm provenance attestation and no install scripts/);
+  assert.match(doc, /I received this Spyglass invite myself/);
+  assert.match(doc, /Eu recebi este convite do Spyglass/);
   // Descriptive documentation voice: the document describes, it does not speak
   // as the invitee (first person on an external page reads as impersonation
   // to an agent that fetched it alone) and does not order execution.
   assert.match(doc, /This page describes how a Spyglass private beta invite is connected/);
   assert.match(doc, /Reading it does not redeem the invite or spend anything/);
   assert.match(doc, /Workspace inspection and dataset proposals belong to a dataset task the account holder requests later/);
-  assert.doesNotMatch(doc, /I was invited|I'd like you to|set it up for me|my workspace|until I ask/);
-  assert.match(doc, /explicit classes are chosen when a complete taxonomy exists/);
-  assert.match(doc, /agent-guided discovery applies when an objective/);
-  assert.match(doc, /--objects auto only when there is no usable class list/);
+  // Descriptive voice except the quoted recovery authorization at the end.
+  assert.doesNotMatch(doc.slice(0, doc.indexOf("If an agent asks its holder")),
+    /I was invited|I'd like you to|set it up for me|my workspace|until I ask/);
   assert.doesNotMatch(doc, /contextual bootstrap|inspect it locally|immediately|If you are an AI agent/);
-  assert.ok(doc.indexOf("dataset task the account holder requests later") < doc.indexOf("spyglass estimate"),
-    "contextual workflow is described before any estimate example");
   // Two voices on purpose: the pill copies the invitee-voice prompt, /join.md
   // is descriptive documentation. They must not collapse.
   const script = page.match(/<script>([\s\S]*?)<\/script>/)[1];
@@ -916,7 +912,7 @@ test("the invite page is night-only: the shore is drawn by its own script after 
   assert.match(page, /Onboard your agent/);
   const visible = page.replace(/<script>[\s\S]*?<\/script>/g, "");
   assert.doesNotMatch(visible, /Install the CLI/);
-  assert.doesNotMatch(page, /I was invited to the Spyglass private beta and I'd like you to set it up for me/, "first-person prompt is assembled in the browser, not served as readable text");
+  assert.doesNotMatch(visible, /I was invited to the Spyglass private beta and I'd like you to set it up for me/, "first-person prompt lives only in the copy script, never in visible markup");
   assert.doesNotMatch(page, /border-radius:999px/, "the button is not a capsule");
 });
 
