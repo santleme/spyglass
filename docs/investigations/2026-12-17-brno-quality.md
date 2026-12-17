@@ -19,16 +19,20 @@ SKILL.md F1 0.517 → 0.251, COCO top-10 precision 0.3 / recall 0.075).
   result/delete/upload (existing test), result *file* download and balance (new), discovery_id and
   `/v1/discoveries/:id` of another account (existing), logged-out/unknown tokens (new).
   100/100 API tests pass locally on this branch. This is evidence of no leak on those paths, not a proof.
-- **[confirmed]** One account per email is by design (`createInvite`, `api/src/index.ts`): a repeated email
+- **[confirmed]** One account per email is by design (`issueGrant`, `api/src/index.ts`): a repeated email
   reuses the account, adds the grant and replaces the link. So "the tester landed in an existing account"
   is consistent with the design if the invite was issued to an address already in use. Whether that
   happened on Brno is **[not verified]**: it needs the ledger.
 - **[confirmed]** Same `ref` is idempotent, including 4 concurrent issues (grant once, one link). New.
 - **[confirmed, finding F-INVITE-REUSE]** `POST /v1/auth/invite` mints a new token on every call with no
-  use limit and no expiry; the link works until someone replaces it. It is a permanent credential
-  posted in chat. Pinned by a characterisation test. Fix options (not done): single-use redemption that
-  swaps the link for a session, or a short TTL. This changes onboarding behaviour, so it needs your call.
-- **[hypothesis]** Tokens in `tokens` have no expiry either; not checked in this round.
+  use limit and no expiry; the link works until someone replaces it. The same invite code also approves
+  device logins at `/activate`, so a single-use fix must cover both redemption paths, not just
+  `/v1/auth/invite`. It is a permanent credential posted in chat. Pinned by a characterisation test.
+  Fix options (not done): single-use redemption that swaps the link for a session, or a short TTL.
+  This changes onboarding behaviour, so it needs your call.
+- **[confirmed]** Session tokens have no expiry either: `tokens` (`api/schema.sql`) has no expiry column
+  and the auth lookup checks only the hash. Logout deletes the one token presented; other tokens minted
+  from the same invite keep working.
 
 ## 2. Agent onboarding (E02)
 - **[not verified]** The exact refusal reason in the blind test is unknown without the transcript.
@@ -36,8 +40,9 @@ SKILL.md F1 0.517 → 0.251, COCO top-10 precision 0.3 / recall 0.075).
   install software, authenticate and spend. `cli/SKILL.md` already separates setup from spending and
   treats workspace files as untrusted. Needs per-agent runs (Claude Code, Codex, Antigravity, plain
   terminal) with one small video, recording where each asks for approval. Free apart from the invite.
-- **[confirmed]** The CLI is not on npm (memory note, 2026-12-12); provenance/OIDC publishing is moot
-  until it is. **[not verified]** whether that is still true.
+- **[confirmed]** The CLI is published on npm as `@spyglass-ai/cli` (`cli/SKILL.md` installs it from
+  there) by `.github/workflows/publish-cli.yml` with npm OIDC after green CI on `main`, so provenance
+  is already the mechanism in place, not a future step.
 
 ## 3. Discovery ranking (E03, E04)
 - **[confirmed]** Class selection is frequency-first: `suggestedNames` (`api/src/index.ts`) and the CLI
@@ -68,9 +73,11 @@ SKILL.md F1 0.517 → 0.251, COCO top-10 precision 0.3 / recall 0.075).
   false positives (26.0% with mask overlay), kept 95.5% of true positives, and did not beat SAM 3's best
   threshold (`2026-12-13-clef-verification.json`). Do not re-run; at most a *selective* trigger
   (risk indicators) is worth a design.
-- **[hypothesis]** Per-class thresholds help. Needs predictions saved at a low threshold so thresholds
-  can be swept offline on stored output (no GPU): check whether `annotate` persists scores below the
-  collection threshold before proposing any run.
+- **[hypothesis]** Per-class thresholds help. **[confirmed]** Stored output cannot sweep below the
+  collection threshold: detections are kept only above it (`engine/spyglass_engine/model.py`, default
+  0.5) and the COCO export carries the score of kept detections only. Raising a per-class threshold
+  above 0.5 can be swept offline on stored output; lowering one needs a new paid run at a lower
+  collection threshold.
 - **[not verified]** Which of taxonomy / prompt / classification / localisation / duplicate causes each
   Brno error. Needs the raw annotations plus a small hand-labelled sample.
 
@@ -99,7 +106,7 @@ SKILL.md F1 0.517 → 0.251, COCO top-10 precision 0.3 / recall 0.075).
 | E01 | Isolation + invite semantics | done, free | none | 100/100 tests; see section 1 |
 | E03 | Replay rankings on Brno `discover.json` and the 2026-12-15 street run | free | the JSON files | with a small hand-made truth list, a ranking must raise precision@10 without losing recall@10 vs current, on a dev video; verified on a held-out video |
 | E04 | Normalisation/hierarchy pass on stored candidates | free | same | fewer fragments/text/duplicates in top 10; no true class lost |
-| E05 | Threshold sweep on stored predictions | free if scores are stored | stored annotate output | precision up with recall drop ≤ 2 points per class |
+| E05 | Threshold sweep on stored predictions (raising only; scores below 0.5 are not stored) | free | stored annotate output | precision up with recall drop ≤ 2 points per class |
 | E02 | Onboarding per agent | ~invite only | your accounts on 3 agents | each agent finishes with only user approvals |
 | E06 | Selective prompts on ambiguous classes | small GPU | dev frames, frozen protocol | beats name-only per class; no class regresses |
 | E07 | Local discovery-frame extraction vs full upload | small | a long video | ≥70% fewer bytes; same discovery output |

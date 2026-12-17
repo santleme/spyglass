@@ -66,6 +66,7 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      - run: node --test ../benchmarks/replay/ranking-replay.test.mjs
 
   engine:
     name: Python engine tests

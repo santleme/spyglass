@@ -2549,12 +2549,12 @@ test("invites: a new email is a new account with exactly the grant; an existing 
   const issue = (ref, balance_usd) => call("/v1/admin/invites", { method: "POST", token: vars.ADMIN_SECRET, json: { email, balance_usd, ref } });
   const first = await issue(`reuse-1-${run}`, 20);
   assert.equal(first.data.balance_usd, 20);
-  const { data: login } = await call("/v1/auth/invite", { method: "POST", json: { invite: first.data.link.split("#")[1] } });
+  const { data: login } = await call("/v1/auth/invite", { method: "POST", json: { invite: first.data.link.split("#")[1] }, headers: { "cf-connecting-ip": `reuse${run}` } });
   assert.equal(login.email, email);
   assert.equal((await call("/v1/balance", { token: login.token })).data.balance_micro, 20_000_000, "history empty, exactly the grant");
   const second = await issue(`reuse-2-${run}`, 5);
   assert.equal(second.data.balance_usd, 25, "same email: same account, balance added");
-  const other = await call("/v1/auth/invite", { method: "POST", json: { invite: (await issue(`other-${run}`, 0)).data.link.split("#")[1] } });
+  const other = await call("/v1/auth/invite", { method: "POST", json: { invite: (await issue(`other-${run}`, 0)).data.link.split("#")[1] }, headers: { "cf-connecting-ip": `reuse${run}` } });
   assert.equal(other.data.email, email);
 });
 
@@ -2564,7 +2564,8 @@ test("invites: a link is a reusable credential until replaced (documents today's
   const email = `multi-${run}@example.com`;
   const { data } = await call("/v1/admin/invites", { method: "POST", token: vars.ADMIN_SECRET, json: { email, balance_usd: 1, ref: `multi-${run}` } });
   const invite = data.link.split("#")[1];
-  const [t1, t2] = [await call("/v1/auth/invite", { method: "POST", json: { invite } }), await call("/v1/auth/invite", { method: "POST", json: { invite } })];
+  const ip = { "cf-connecting-ip": `multi${run}` };
+  const [t1, t2] = [await call("/v1/auth/invite", { method: "POST", json: { invite }, headers: ip }), await call("/v1/auth/invite", { method: "POST", json: { invite }, headers: ip })];
   assert.equal(t1.status, 200);
   assert.equal(t2.status, 200);
   assert.notEqual(t1.data.token, t2.data.token);
