@@ -313,3 +313,146 @@ def test_container_first_use_carries_stamps_for_warm_jobs_too():
     claim.finish()
     assert first_use.begin() is None  # warm now, stamps still describe it
     assert first_use.container_stamps["container_enter_finished_at_ms"] == 300
+
+
+def test_container_id_is_anonymous_stable_and_unique_per_container():
+    one = ContainerFirstUse(load_seconds=1.0)
+    two = ContainerFirstUse(load_seconds=1.0)
+    assert one.container_id and one.container_id != two.container_id
+    assert one.container_stamps["container_id"] == one.container_id
+
+
+def test_runner_emits_warm_container_id_and_finished_stamp(tmp_path, monkeypatch):
+    sent = {}
+
+    class Reply(io.BytesIO):
+        def close(self):
+            pass
+
+    first_use = ContainerFirstUse(load_seconds=12.5, process_started_at_ms=100,
+                                 enter_started_at_ms=200, enter_finished_at_ms=300)
+    config = {"objects": ["hand"], "format": "coco", "frames": 10,
+              "interval": None, "dedup": None}
+
+    def job(job_id):
+        return {"id": job_id, "api": "http://api", "secret": "s",
+                "files": ["a.jpg"], "config": config}
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (100, 80), "white").save(buffer, format="PNG")
+    payload = {"bytes": buffer.getvalue()}
+
+    def fake_call(job, method, path, data=None, headers=None, timeout=300):
+        if method == "GET":
+            return Reply(payload["bytes"])
+        sent.setdefault(job["id"], {})[path] = data
+        return Reply(b"{}")
+
+    monkeypatch.setattr(runner, "_call", fake_call)
+    runner.run_job(job("job_1"), _fake, first_use=first_use)
+    runner.run_job(job("job_2"), _fake, first_use=first_use)
+    cold = json.loads(sent["job_1"]["done"])["report"]["timings"]
+    warm = json.loads(sent["job_2"]["done"])["report"]["timings"]
+    assert cold["warm_container"] is False
+    assert warm["warm_container"] is True
+    assert cold["container_id"] == warm["container_id"] == first_use.container_id
+    assert isinstance(cold["function_finished_at_ms"], int)
+    assert warm["function_finished_at_ms"] >= cold["function_finished_at_ms"]
+
+
+def test_failed_job_still_reports_container_telemetry_after_finalize(monkeypatch):
+    import time as time_module
+
+    sent = {}
+    order = []
+
+    class Reply(io.BytesIO):
+        def close(self):
+            pass
+
+    first_use = ContainerFirstUse(load_seconds=12.5, process_started_at_ms=100,
+                                 enter_started_at_ms=200, enter_finished_at_ms=300)
+    config = {"objects": ["hand"], "format": "coco", "frames": 10,
+              "interval": None, "dedup": None}
+    job = {"id": "job_fail", "api": "http://api", "secret": "s",
+           "files": ["a.jpg"], "config": config}
+    buffer = io.BytesIO()
+    Image.new("RGB", (100, 80), "white").save(buffer, format="PNG")
+
+    def fake_call(job, method, path, data=None, headers=None, timeout=300):
+        if method == "GET":
+            return Reply(buffer.getvalue())
+        order.append(path)
+        sent[path] = data
+        return Reply(b"{}")
+
+    def exploding_predict(image, concepts):
+        raise RuntimeError("boom")
+
+    finalize_done_at = {}
+
+    def finalize():
+        order.append("finalize")
+        finalize_done_at["ms"] = int(time_module.time() * 1000)
+        raise RuntimeError("commit exploded")  # must never fail the job
+
+    monkeypatch.setattr(runner, "_call", fake_call)
+    runner._execute(
+        job,
+        lambda inputs, output, on_progress: (_ for _ in ()).throw(RuntimeError("boom")),
+        container_stamps=first_use.container_stamps, warm_container=False,
+        finalize=finalize)
+    result = json.loads(sent["done"])
+    assert "error" in result and "report" not in result
+    telemetry = result["timings"]
+    assert telemetry["container_id"] == first_use.container_id
+    assert telemetry["warm_container"] is False
+    assert telemetry["container_process_started_at_ms"] == 100
+    # The stamp marks the real end of the input: after finalize ran,
+    # and finalize ran before the done callback.
+    assert telemetry["function_finished_at_ms"] >= finalize_done_at["ms"]
+    assert order.index("finalize") < order.index("done")
+    # The finalize (cache commit) duration is measured and reported
+    # even when finalize itself raised: the future decision about
+    # finalize-before-done needs this number.
+    assert isinstance(telemetry["finalize_seconds"], float)
+    assert telemetry["finalize_seconds"] >= 0
+
+
+def test_discover_app_wires_cache_commit_as_runner_finalize():
+    """Source-level (AST) integration test, deliberately: discover_app
+    imports the Modal SDK at module import, which CI does not install,
+    so the module cannot be imported here. Parsing it still breaks if
+    the wiring regresses — run_discover_job must receive finalize
+    bound to the cache committer's maybe_commit, and Discover.run
+    must not go back to committing in a finally after reporting
+    (that would move the commit after the finish stamp/done)."""
+    import ast
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[1] / "discover_app.py").read_text()
+    tree = ast.parse(source)
+    calls = [node for node in ast.walk(tree)
+             if isinstance(node, ast.Call)
+             and isinstance(node.func, ast.Name)
+             and node.func.id == "run_discover_job"]
+    assert len(calls) == 1
+    finalize = {kw.arg: kw.value for kw in calls[0].keywords}.get("finalize")
+    assert isinstance(finalize, ast.Attribute) and finalize.attr == "maybe_commit"
+    assert isinstance(finalize.value, ast.Attribute)
+    assert finalize.value.attr == "cache_committer"
+
+    discover_cls = next(node for node in tree.body
+                        if isinstance(node, ast.ClassDef) and node.name == "Discover")
+    methods = {node.name: node for node in discover_cls.body
+               if isinstance(node, ast.FunctionDef)}
+    run_attrs = {node.attr for node in ast.walk(methods["run"])
+                 if isinstance(node, ast.Attribute)}
+    assert "maybe_commit" not in run_attrs
+    # The standalone smoke caption keeps its synchronous commit and
+    # returns the same container telemetry a job reports.
+    caption_source = ast.get_source_segment(source, methods["caption"])
+    for key in ("container_id", "warm_container",
+                "function_finished_at_ms", "finalize_seconds",
+                "cache_committer.maybe_commit()"):
+        assert key in caption_source, key

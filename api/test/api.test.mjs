@@ -2043,6 +2043,37 @@ test("a progress write that fails never stops a job from completing", async () =
   }
 });
 
+test("a failed job keeps container telemetry in timings, report stays null", async () => {
+  const { token } = await account("failed-telemetry", 5);
+  const before = await balanceMicro(token);
+  const { data: job } = await create(token, "ft");
+  await upload(token, job.id);
+  await start(token, job.id);
+  const finishedAt = Date.now();
+  const done = await call(`/internal/jobs/${job.id}/done`, { method: "POST", token: lastJob.secret,
+    json: { error: "RuntimeError: processing failed",
+      timings: { container_id: "abc123", warm_container: true, finalize_seconds: 1.2345,
+        function_finished_at_ms: finishedAt, container_process_started_at_ms: finishedAt - 60_000,
+        junk: "dropped", warm_container_string: "no" } } });
+  assert.equal(done.status, 200);
+  const view = (await call(`/v1/jobs/${job.id}`, { token })).data;
+  assert.equal(view.state, "failed");
+  assert.equal(view.report, null, "public contract unchanged on failure");
+  assert.equal(view.timings.container_id, "abc123");
+  assert.equal(view.timings.warm_container, true);
+  assert.equal(view.timings.function_finished_at_ms, finishedAt);
+  assert.equal(view.timings.finalize_seconds, 1.235, "measured commit duration is whitelisted");
+  assert.equal(view.timings.junk, undefined, "telemetry is whitelisted");
+  // Unmeasured stages of a failed job are job_not_completed, never
+  // not_measured merely because a timings-only telemetry report exists.
+  assert.equal(view.timings.annotation_seconds, null);
+  assert.equal(view.timings.unavailable.annotation_seconds, "job_not_completed");
+  assert.equal(view.timings.unavailable.model_load_seconds, "job_not_completed");
+  assert.ok(!Object.values(view.timings.unavailable).includes("not_measured"),
+    `failed-job reasons must not claim not_measured: ${JSON.stringify(view.timings.unavailable)}`);
+  assert.equal(await balanceMicro(token), before, "failure still charges nothing");
+});
+
 // Agent-guided flow: discover once, choose classes, annotate from the
 // discovery_id with no files and no second upload.
 const guidedDiscovery = async (token, key, { included = true, concepts } = {}) => {

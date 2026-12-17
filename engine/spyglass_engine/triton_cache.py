@@ -166,7 +166,8 @@ class CacheCommitter:
 
     Publishes only files missing from the volume directory (staged
     per container, moved into place, never overwriting), then commits
-    the volume. Runs after the job's own reporting, once per
+    the volume. Runs as the runner's finalize step — after the dataset
+    upload, before the finish stamp and done callback — once per
     container, only when a model call actually started. Durations are
     logged structured so persistence cost is measured in production,
     including for new geometries. Any failure logs and retries after

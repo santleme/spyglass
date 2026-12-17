@@ -79,12 +79,12 @@ class Discover:
         # failing before captioning does not consume that attribution, and
         # a job on a warm container declares both null (warm_container),
         # never 0.
-        try:
-            self._run_discover(job)
-        finally:
-            # Once per container, after reporting: persist the kernels
-            # this job compiled. Never fails the job (see triton_cache).
-            self.cache_committer.maybe_commit()
+        # The cache commit runs as the runner's finalize step, after
+        # the dataset upload and before the finish stamp/done callback,
+        # so function_finished_at_ms marks the real end of the input
+        # (the container is billed until then). Once per container,
+        # best-effort, never fails the job (see triton_cache).
+        self._run_discover(job)
 
     def _run_discover(self, job):
         from importlib.metadata import version
@@ -100,6 +100,7 @@ class Discover:
         run_discover_job(
             job,
             first_use=self.first_use,
+            finalize=self.cache_committer.maybe_commit,
             caption=lambda image: self.discoverer.caption(image)["phrases"],
             extract=self.extractor.spans,
             # Batched captioning by default; SPYGLASS_CAPTION_BATCH=0
@@ -118,23 +119,42 @@ class Discover:
 
     @modal.method()
     def caption(self, image_bytes: bytes) -> dict:
+        # Standalone caption: only the local_entrypoint smoke below
+        # calls this; the API spawns run() and never this method. The
+        # cache commit stays synchronous here (unlike the job path,
+        # where the runner measures it as finalize): the smoke has no
+        # done callback to order against, and committing before
+        # returning guarantees the compiled-kernel cache is persisted
+        # before this container can die. The return carries the same
+        # container telemetry as a job (container_id, warm_container,
+        # function_finished_at_ms after the commit, and the measured
+        # commit duration as finalize_seconds) so a smoke measures the
+        # same quantities production jobs report.
         import io
+        import time
 
         from PIL import Image
 
         from spyglass_engine.concepts import aggregate_span_discoveries
 
         image = Image.open(io.BytesIO(image_bytes)).convert("RGB")
+        warm_container = self.first_use.attempted
         self.first_use.mark_attempted()
         try:
             result = self.discoverer.caption(image)
         finally:
+            finalize_started = time.monotonic()
             self.cache_committer.maybe_commit()
+        finalize_seconds = round(time.monotonic() - finalize_started, 3)
         result["concepts"] = [
             {"name": c.name, "categories": c.categories,
              "example_phrases": c.example_phrases}
             for c in aggregate_span_discoveries([self.extractor.spans(result["phrases"])])
         ]
+        result["container_id"] = self.first_use.container_id
+        result["warm_container"] = warm_container
+        result["finalize_seconds"] = finalize_seconds
+        result["function_finished_at_ms"] = int(time.time() * 1000)
         return result
 
 

@@ -133,13 +133,20 @@ class ContainerFirstUse:
     def __init__(self, load_seconds, process_started_at_ms=None,
                  enter_started_at_ms=None, enter_finished_at_ms=None):
         import threading
+        import uuid
 
         self.load_seconds = load_seconds
+        # Anonymous per-process id: same value on every job this
+        # container serves, different across containers. It measures
+        # warm reuse and concurrency from job reports alone and carries
+        # no customer data.
+        self.container_id = uuid.uuid4().hex
         # Raw container instants (epoch ms, runner clock) for the queue
         # decomposition. They describe the container, not the claiming
         # job, so every job this container serves may carry them; the API
         # decides warm_container/clock_skew from them per job.
         self.container_stamps = {
+            "container_id": self.container_id,
             "container_process_started_at_ms": process_started_at_ms,
             "container_enter_started_at_ms": enter_started_at_ms,
             "container_enter_finished_at_ms": enter_finished_at_ms,
