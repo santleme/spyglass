@@ -1,4 +1,8 @@
-CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, invite_hash TEXT, invite_ref TEXT, created_at INTEGER NOT NULL);
+-- An account is its id, never its email: email is an optional label, so
+-- several accounts may share one (or have none) and every invite creates
+-- a new isolated account. Existing databases reach this shape through
+-- migrations/0009_email_is_a_label.sql.
+CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, email TEXT, invite_hash TEXT, invite_ref TEXT, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS tokens (hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS devices (device_hash TEXT PRIMARY KEY, user_code TEXT UNIQUE NOT NULL, user_id TEXT, expires_at INTEGER NOT NULL);
 -- Append only. Balance is SUM(amount) over unit='micro_usd' rows; amounts are

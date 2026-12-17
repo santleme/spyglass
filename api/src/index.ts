@@ -245,7 +245,7 @@ async function rateLimit(env: Env, key: string, max: number) {
 
 async function user(request: Request, env: Env) {
   const row = await env.DB.prepare("SELECT u.id, u.email FROM tokens t JOIN users u ON u.id = t.user_id WHERE t.hash = ?")
-    .bind(await sha(bearer(request))).first<{ id: string; email: string }>();
+    .bind(await sha(bearer(request))).first<{ id: string; email: string | null }>();
   if (!row) throw new Fail(401, "not_authenticated", "Run `spyglass login`.");
   // File downloads have a separate, higher budget for valid datasets, but are never unlimited.
   // Deliberately count even missing and unauthorized-to-this-user paths: probing is work too.
@@ -934,149 +934,184 @@ async function purge(env: Env, prefix: string) {
 }
 const safePath = (path: string) => /^[\w.\- ]+(\/[\w.\- ]+)?$/.test(path) && !path.split("/").some((p) => p.startsWith("."));
 
-/** Approve a beta request. The ref identifies one issuance: the same ref
- *  deterministically returns the same private link and grant, so a retry
- *  must reuse the ref explicitly and every new issuance needs a new ref.
- *  An email is an account: a new ref for an email that already has one would
- *  land on that account — its balance, job history and a replaced invite
- *  link — so it is refused unless the caller explicitly passes
- *  existing_account: true (an intentional top-up or link replacement).
- *  Without that flag an invite only ever creates a fresh, isolated account.
- *  A same-ref retry is not a new invite and needs no flag. */
-async function createInvite(env: Env, input: { email: string; balance_usd?: number; ref: string; existing_account?: boolean }) {
-  const grantMicro = Math.round((input.balance_usd ?? usd(PRICING.beta_grant_micro)) * 1_000_000);
-  const email = String(input.email ?? "").trim().toLowerCase();
-  if (!/^[^\s@<>"']+@[^\s@<>"']+\.[^\s@<>"']+$/.test(email) || !Number.isInteger(grantMicro) || grantMicro < 0 || grantMicro > 1_000_000_000 ||
+/** Issue balance and an invite link. There are exactly two actions, and
+ *  they never blur into each other:
+ *
+ *  - "invite" ALWAYS creates a brand-new isolated account: exactly the
+ *    granted balance, empty job history, its own link. It never lands on
+ *    an account that already exists and is never refused because an email
+ *    was used before. The email is an optional label (used only to address
+ *    the message and to recognise the account in the admin list); it is
+ *    not an identity and not a key, so the same label can be invited any
+ *    number of times and each issuance is a separate account. No email at
+ *    all works too.
+ *  - "topup" is the separate, explicitly named action for granting on an
+ *    account that already exists, addressed by its user_id — never by
+ *    email, which may label several accounts. It replaces that account's
+ *    link. There is no top-up form on the admin page; it exists only as
+ *    this API action and the `api/admin.mjs topup` script command, far
+ *    from the invite form, so a fresh invite cannot become a top-up by
+ *    clicking the wrong twin form.
+ *
+ *  The ref identifies one issuance in both actions: the same ref with the
+ *  same payload deterministically returns the same link and grant (a
+ *  double click or a retry after a lost response grants nothing twice and
+ *  creates no second account), while every deliberate new issuance needs
+ *  a new ref. Reusing a ref with a different payload is a 409, and so is
+ *  replaying one action's ref through the other: an invite never answers
+ *  with an existing account just because it was handed a top-up's ref. */
+async function issueGrant(env: Env, mode: "invite" | "topup",
+    input: { email?: string | null; user_id?: string; balance_usd?: number; ref: string }) {
+  // Only an invite may omit the amount (the US$20 beta grant). A top-up
+  // grants on an account that already exists, so its amount must be
+  // spelled out — and in both actions a present amount must be a number:
+  // null, a string or a boolean must never coerce into a grant.
+  const grantMicro = Math.round((input.balance_usd === undefined && mode === "invite"
+    ? usd(PRICING.beta_grant_micro) : input.balance_usd as number) * 1_000_000);
+  const label = typeof input.email === "string" ? input.email.trim().toLowerCase() || null : null;
+  const bad = mode === "invite"
+    ? "Need an optional valid email label, a balance_usd amount and a 1-200 character unique ref."
+    : "Need the user_id of an existing account, a balance_usd amount and a 1-200 character unique ref.";
+  if (typeof input.balance_usd !== "number" && !(mode === "invite" && input.balance_usd === undefined) ||
+      !Number.isInteger(grantMicro) || grantMicro < 0 || grantMicro > 1_000_000_000 ||
       typeof input.ref !== "string" || !input.ref.trim() || input.ref.length > 200 || /[\x00-\x1f\x7f]/.test(input.ref) ||
-      (input.existing_account !== undefined && typeof input.existing_account !== "boolean"))
-    throw new Fail(400, "bad_invite", "Need a valid email, a balance_usd amount and a 1-200 character unique ref.");
+      (input.email !== undefined && input.email !== null && typeof input.email !== "string") ||
+      (mode === "invite" && label !== null && (label.length > 254 || !/^[^\s@<>"']+@[^\s@<>"']+\.[^\s@<>"']+$/.test(label))) ||
+      (mode === "topup" && (typeof input.user_id !== "string" || !/^usr_\w+$/.test(input.user_id))))
+    throw new Fail(400, "bad_invite", bad);
 
-  // A keyed derivation lets retries reproduce the original private link without storing its bearer secret.
-  // INVITE_SECRET keeps links reproducible when the admin password changes; without it, the password is the key.
+  // A keyed derivation lets retries reproduce the original private link
+  // without storing its bearer secret. The material is the action and the
+  // issuance ref: the email label is not part of an account's identity,
+  // so two accounts sharing a label still get different links from their
+  // different refs, and the action in the material means one action's
+  // ref can never rebuild the other action's link — replaying a top-up
+  // ref as an invite (or the reverse) is a 409, never an answer carrying
+  // an existing account's balance and working link. INVITE_SECRET keeps
+  // links reproducible when the admin password changes; without it, the
+  // password is the key. Issuances from before the label stopped being
+  // identity derived the link from "email\nref"; a retry of one of those
+  // still reproduces its link via the legacy candidate below, so links
+  // already sent keep working and their retries keep answering instead
+  // of erroring after the upgrade.
   const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(env.INVITE_SECRET || env.ADMIN_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const material = new TextEncoder().encode(`${email}\n${input.ref}`);
-  const invite = `inv_${[...new Uint8Array(await crypto.subtle.sign("HMAC", key, material))].map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 32)}`;
-  const inviteHash = await sha(invite);
+  const derive = async (material: string) =>
+    `inv_${[...new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(material)))].map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 32)}`;
 
-  type Prior = { id: string; email: string; invite_hash: string | null; invite_ref: string | null; amount: number; unit: string };
+  type Prior = { id: string; email: string | null; invite_hash: string | null; invite_ref: string | null; amount: number; unit: string };
   const readPrior = () => env.DB.prepare("SELECT u.id, u.email, u.invite_hash, u.invite_ref, l.amount, l.unit FROM ledger l JOIN users u ON u.id = l.user_id WHERE l.ref = ? AND l.kind = 'adjustment'")
     .bind(input.ref).first<Prior>();
-  // A retry succeeds only if the code it rebuilds is the one that still works. It never turns an old link back on.
-  const checkPrior = (prior: Prior | null) => {
-    if (prior && (prior.email !== email || prior.unit !== "micro_usd" || prior.amount !== grantMicro))
-      throw new Fail(409, "invite_ref_conflict", "This ref was already used for a different email or amount.");
-    if (prior && prior.invite_hash !== inviteHash) {
-      const replace = "To send a new link without granting again, use a new ref with balance_usd 0 and existing_account: true.";
+  const prior = await readPrior();
+  if (prior && (prior.unit !== "micro_usd" || prior.amount !== grantMicro ||
+      (mode === "invite" ? prior.email !== label : prior.id !== input.user_id)))
+    throw new Fail(409, "invite_ref_conflict", "This ref was already used for a different account, label or amount.");
+
+  // A retry succeeds only if the code it rebuilds is the one that still
+  // works. It never turns an old link back on.
+  let invite = await derive(`${mode}\n${input.ref}`);
+  if (prior) {
+    const candidates = [invite, ...(prior.email ? [await derive(`${prior.email}\n${input.ref}`)] : [])];
+    const active = (await Promise.all(candidates.map(async (code) => (await sha(code)) === prior.invite_hash ? code : null)))
+      .find((code) => code !== null);
+    if (!active) {
+      const replace = `To send a new link without granting again, top up account ${prior.id} with balance_usd 0 and a new ref (node api/admin.mjs topup ${prior.id} 0).`;
       if (prior.invite_ref === input.ref)
-        throw new Fail(409, "invite_unreproducible", `This link cannot be rebuilt because the signing secret changed. The link already sent still works. ${replace}`);
+        throw new Fail(409, "invite_unreproducible", `This link cannot be rebuilt from this ref (the signing secret changed, or the ref was issued by the other action). The link already sent still works. ${replace}`);
       if (prior.invite_ref === null)
         throw new Fail(409, "invite_legacy", `This ref is from an older version and its link cannot be shown again. ${replace}`);
       throw new Fail(409, "invite_revoked", "This invite was replaced and cannot be reissued. Create a new invite with a new ref.");
     }
-    return prior;
-  };
-  let prior = checkPrior(await readPrior());
-
-  const accountExists = () => new Fail(409, "account_exists",
-    "This email already has an account, with its own balance and job history. A new invite for it would land on that account and replace its invite link, not create a fresh one. Use a different email for a new isolated account, or resend with existing_account: true to top up or replace the link on purpose.");
-  const existing = await env.DB.prepare("SELECT id FROM users WHERE email = ?").bind(email).first<{ id: string }>();
-  if (!prior && existing && !input.existing_account) {
-    // A double click's first request may have committed between the two
-    // reads above: that makes this call a same-ref retry, not a new invite
-    // landing on an existing account. Re-read the ref before refusing, so
-    // the refusal never claims nothing was granted when it was.
-    prior = checkPrior(await readPrior());
-    if (!prior) throw accountExists();
+    invite = active;
   }
+  const inviteHash = await sha(invite);
   const freshId = id("usr");
-  // One transaction: the account, its link and its grant appear together or
-  // not at all, so a failure midway cannot leave an email locked behind an
-  // account with no balance and no link. Without the flag (and outside a
-  // same-ref retry) the link and grant only land on the account this call
-  // created, never on one a concurrent invite created first; the last
-  // statement removes that fresh account again if the grant turned out to
-  // belong to a concurrent call with the same ref for another email.
-  const mayJoin = prior || input.existing_account ? 1 : 0;
-  await env.DB.batch([
-    env.DB.prepare("INSERT INTO users (id, email, created_at) VALUES (?, ?, ?) ON CONFLICT(email) DO NOTHING")
-      .bind(freshId, email, now()),
-    env.DB.prepare("UPDATE users SET invite_hash = ?, invite_ref = ? WHERE email = ? AND (? = 1 OR id = ?) AND NOT EXISTS (SELECT 1 FROM ledger WHERE ref = ? AND kind = 'adjustment')")
-      .bind(inviteHash, input.ref, email, mayJoin, freshId, input.ref),
-    env.DB.prepare("INSERT OR IGNORE INTO ledger (user_id, kind, amount, ref, at, unit) SELECT id, 'adjustment', ?, ?, ?, 'micro_usd' FROM users WHERE email = ? AND (? = 1 OR id = ?)")
-      .bind(grantMicro, input.ref, now(), email, mayJoin, freshId),
-    env.DB.prepare("DELETE FROM users WHERE id = ? AND NOT EXISTS (SELECT 1 FROM ledger WHERE ref = ? AND kind = 'adjustment' AND user_id = ?)")
-      .bind(freshId, input.ref, freshId),
+  // One transaction: the account (for an invite), its link and its grant
+  // appear together or not at all, so a failure midway cannot leave an
+  // account with no balance and no link. Every statement is guarded on
+  // the ref not having granted yet, so concurrent calls with the same ref
+  // serialise into one issuance: the loser inserts/updates nothing, its
+  // grant is ignored, and the checks below answer it as the winner's
+  // retry — or as a ref conflict when its payload differed.
+  const results = await env.DB.batch(mode === "invite" ? [
+    env.DB.prepare("INSERT INTO users (id, email, invite_hash, invite_ref, created_at) SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM ledger WHERE ref = ? AND kind = 'adjustment')")
+      .bind(freshId, label, inviteHash, input.ref, now(), input.ref),
+    env.DB.prepare("INSERT OR IGNORE INTO ledger (user_id, kind, amount, ref, at, unit) SELECT id, 'adjustment', ?, ?, ?, 'micro_usd' FROM users WHERE id = ?")
+      .bind(grantMicro, input.ref, now(), freshId),
+  ] : [
+    env.DB.prepare("UPDATE users SET invite_hash = ?, invite_ref = ? WHERE id = ? AND NOT EXISTS (SELECT 1 FROM ledger WHERE ref = ? AND kind = 'adjustment')")
+      .bind(inviteHash, input.ref, input.user_id, input.ref),
+    env.DB.prepare("INSERT OR IGNORE INTO ledger (user_id, kind, amount, ref, at, unit) SELECT id, 'adjustment', ?, ?, ?, 'micro_usd' FROM users WHERE id = ?")
+      .bind(grantMicro, input.ref, now(), input.user_id),
   ]);
-  const owner = await env.DB.prepare("SELECT id FROM users WHERE email = ?").bind(email).first<{ id: string }>();
-  // Check again after INSERT OR IGNORE to catch concurrent calls that raced with different payloads.
-  const granted = await env.DB.prepare("SELECT user_id, amount, unit FROM ledger WHERE ref = ? AND kind = 'adjustment'")
-    .bind(input.ref).first<{ user_id: string; amount: number; unit: string }>();
-  if (!owner || !granted || granted.user_id !== owner.id || granted.unit !== "micro_usd" || granted.amount !== grantMicro) {
-    // A concurrent invite with a different ref created the account first and
-    // this call granted nothing: refuse as account_exists, not as a ref
-    // conflict. A same-ref winner instead leaves a matching grant above and
-    // this call succeeds as its retry.
-    if (owner && !granted && !prior && !input.existing_account) throw accountExists();
-    throw new Fail(409, "invite_ref_conflict", "This ref was already used for a different email or amount.");
+  const issuedHere = (results[0]?.meta.changes ?? 0) > 0;
+  const granted = await readPrior();
+  if (!granted) {
+    if (mode === "topup")
+      throw new Fail(404, "account_not_found", `No account ${input.user_id}. Top-ups are addressed by user_id (see the admin list); an invite always creates a new account instead.`);
+    throw new Fail(409, "invite_ref_conflict", "This ref was already used for a different account, label or amount.");
   }
-  // The rebuilt link must still be the active one: a concurrent replacement
+  if (granted.unit !== "micro_usd" || granted.amount !== grantMicro ||
+      (mode === "invite" ? granted.email !== label : granted.id !== input.user_id))
+    throw new Fail(409, "invite_ref_conflict", "This ref was already used for a different account, label or amount.");
+  // The rebuilt link must still be the active one: a concurrent top-up
   // between the reads and the batch must not be reported as working. But
-  // every earlier check passed, so a replacement seen only now landed while
-  // this call ran — after its grant committed. Reporting that as a failure
-  // invites a second grant to "fix" it, so say what happened instead: the
-  // grant stands, this link is already replaced, use the newest one. A
-  // retry that starts after the replacement still fails invite_revoked at
-  // the first check above.
+  // every earlier check passed, so a replacement seen only now landed
+  // while this call ran — after its grant committed. Reporting that as a
+  // failure invites a second grant to "fix" it, so say what happened
+  // instead: the grant stands, this link is already replaced, use the
+  // newest one. A retry that starts after the replacement still fails
+  // invite_revoked at the first check above.
   let linkReplaced = false;
-  try {
-    checkPrior(await readPrior());
-  } catch (error) {
-    if (!(error instanceof Fail) || error.code !== "invite_revoked") throw error;
+  if (granted.invite_hash !== inviteHash) {
+    if (granted.invite_ref === input.ref)
+      throw new Fail(409, "invite_unreproducible", "This link cannot be rebuilt from this ref (the signing secret changed, or the ref was issued by the other action). The link already sent still works.");
     linkReplaced = true;
   }
-  const accountCreated = owner.id === freshId;
-  const balanceMicro = await balance(env, owner.id);
+  const accountCreated = mode === "invite" && issuedHere;
+  const balanceMicro = await balance(env, granted.id);
   // The code sits after "#", so it is never sent to the server or written to its logs.
   const link = `${API_ORIGIN}/join#${invite}`;
+  const who = granted.email ?? `account ${granted.id}`;
   const message = linkReplaced
-    ? `Granted ${dollars(grantMicro)} to ${email} (balance ${dollars(balanceMicro)}), but a newer invite replaced this link while granting, so this link no longer works. Use the newest link instead; do not grant again to fix the link.`
+    ? `Granted ${dollars(grantMicro)} to ${who} (balance ${dollars(balanceMicro)}), but a newer invite replaced this link while granting, so this link no longer works. Use the newest link instead; do not grant again to fix the link.`
     : `You are in the spyglass private beta with ${dollars(balanceMicro)} of free processing balance. Video is $0.10 per minute at 1 frame per second, images are $2 per 1,000, and object discovery is included with annotation.\n\nOpen your private link to get started:\n${link}`;
   let emailed = false;
-  if (!linkReplaced && env.RESEND_API_KEY && env.MAIL_FROM) {
+  if (!linkReplaced && granted.email && env.RESEND_API_KEY && env.MAIL_FROM) {
     const sent = await fetch("https://api.resend.com/emails", {
       method: "POST",
       headers: { authorization: `Bearer ${env.RESEND_API_KEY}`, "content-type": "application/json", "idempotency-key": `invite-${inviteHash}` },
-      body: JSON.stringify({ from: env.MAIL_FROM, to: email, subject: "Your spyglass beta access", text: message }),
+      body: JSON.stringify({ from: env.MAIL_FROM, to: granted.email, subject: "Your spyglass beta access", text: message }),
     }).catch(() => null);
     emailed = Boolean(sent?.ok);
   }
-  return { email, account_created: accountCreated, replayed: prior !== null, balance_micro: balanceMicro, balance_usd: usd(balanceMicro), link, link_replaced: linkReplaced, emailed, ...(emailed ? {} : { message }) };
+  return { user_id: granted.id, email: granted.email, account_created: accountCreated, replayed: !issuedHere,
+    balance_micro: balanceMicro, balance_usd: usd(balanceMicro), link, link_replaced: linkReplaced, emailed,
+    ...(emailed ? {} : { message }) };
 }
 
 const escape = (value: string) => value.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
-async function adminPage(env: Env, notice = "", topUpEmail = "", topUpBalanceUsd = "20") {
-  const people = await env.DB.prepare("SELECT u.email, COALESCE(SUM(CASE WHEN l.unit = 'micro_usd' THEN l.amount ELSE 0 END), 0) AS balance_micro FROM users u LEFT JOIN ledger l ON l.user_id = u.id GROUP BY u.id ORDER BY u.created_at DESC LIMIT 100").all<{ email: string; balance_micro: number }>();
-  // Exactly one issuance form on this page: email + amount + Create invite.
-  // There is deliberately no per-person form in the list below — a row of
-  // twin "add balance" forms next to the invite form is how a top-up gets
-  // issued by someone who meant a fresh invite. The list is read-only; the
-  // only way to grant on an existing account is the refusal's own form,
-  // reached by trying to invite an email that already has an account, and
-  // named for exactly what it does.
+async function adminPage(env: Env, notice = "") {
+  const people = await env.DB.prepare("SELECT u.id, u.email, COALESCE(SUM(CASE WHEN l.unit = 'micro_usd' THEN l.amount ELSE 0 END), 0) AS balance_micro FROM users u LEFT JOIN ledger l ON l.user_id = u.id GROUP BY u.id ORDER BY u.created_at DESC LIMIT 100").all<{ id: string; email: string | null; balance_micro: number }>();
+  // Exactly one issuance form on this page, and it only ever creates a
+  // new isolated account: the email is an optional label, never an
+  // identity, so inviting an email that already has an account creates
+  // another fresh one beside it instead of landing on it or being
+  // refused. There is deliberately no top-up form here at all — granting
+  // on an existing account is the separate, named script action
+  // (`node api/admin.mjs topup <user_id> <amount>`), so no click on this
+  // page can turn a fresh invite into a top-up. The list is read-only
+  // and shows each account's user_id, which is how a top-up addresses
+  // exactly one account when several share a label.
   // Every rendered form carries its own nonce, and the nonce becomes the
-  // issuance ref: resubmitting the same form (double click, browser retry)
-  // replays that one issuance, while any other rendered form is a new
-  // issuance with a new ref.
-  const nonce = () => `<input type="hidden" name="nonce" value="${crypto.randomUUID()}">`;
-  const amount = (balanceUsd: string) => `<input name="balance_usd" type="number" min="0" max="1000" step="0.01" value="${escape(balanceUsd)}" aria-label="Free balance in US dollars" required>`;
-  // The refusal carries the amount that was just typed, so resending a link
-  // for $0 cannot quietly become a $20 grant.
-  const topUp = topUpEmail ? `<form method="post" action="/admin/approve"><input type="hidden" name="email" value="${escape(topUpEmail)}"><input type="hidden" name="existing_account" value="1">${nonce()}
-${amount(topUpBalanceUsd)}<button>Top up this existing account and replace its link</button></form>` : "";
-  return html(`${notice}${topUp}<h2>Invite someone</h2><form method="post" action="/admin/approve"><input type="email" name="email" placeholder="Their email" required>${nonce()}
-${amount("20")}<button>Create invite</button></form><h2>People with access</h2>` +
-    people.results.map((u) => `<article><p>${escape(u.email)}: <b>${escape(dollars(u.balance_micro))}</b> balance</p></article>`).join(""));
+  // issuance ref: resubmitting the same form (double click, browser
+  // retry) replays that one issuance — no second account, no second
+  // grant — while any other rendered form is a deliberate new issuance
+  // with a new ref and therefore a new account.
+  const nonce = `<input type="hidden" name="nonce" value="${crypto.randomUUID()}">`;
+  return html(`${notice}<h2>Invite someone</h2><p>Every invite creates a <b>new isolated account</b> with exactly the balance below and an empty history — even if the email already has an account. The email is an optional label only; it is never the account's identity.</p><form method="post" action="/admin/approve"><input type="email" name="email" placeholder="Their email (optional label)">${nonce}
+<input name="balance_usd" type="number" min="0" max="1000" step="0.01" value="20" aria-label="Free balance in US dollars" required><button>Create invite</button></form><h2>People with access</h2><p>Read-only. To grant on an existing account instead of inviting, use the separate script action: <code>node api/admin.mjs topup &lt;user_id&gt; &lt;amount&gt;</code>.</p>` +
+    people.results.map((u) => `<article><p>${escape(u.email ?? "(no email label)")}: <b>${escape(dollars(u.balance_micro))}</b> balance (${escape(u.id)})</p></article>`).join(""));
 }
 
 const PACKAGE = "@spyglass-ai/cli";
@@ -1250,11 +1285,16 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
   if (path === "/v1/auth/invite" && method === "POST") {
     await rateLimit(env, `invite:${ip}`, 10);
     const { invite } = await body<{ invite: string }>(request);
-    const owner = await env.DB.prepare("SELECT id, email FROM users WHERE invite_hash = ?").bind(await sha(String(invite))).first<{ id: string; email: string }>();
+    const owner = await env.DB.prepare("SELECT id, email FROM users WHERE invite_hash = ?").bind(await sha(String(invite))).first<{ id: string; email: string | null }>();
     if (!owner) throw new Fail(401, "bad_invite", "This invite is no longer valid. Ask for a new link.");
     const token = id("spg");
     await env.DB.prepare("INSERT INTO tokens (hash, user_id, created_at) VALUES (?, ?, ?)").bind(await sha(token), owner.id, now()).run();
-    return Response.json({ token, email: owner.email });
+    // The join answer carries the account's exact balance, so whoever
+    // joins sees precisely what this isolated account holds — the grant
+    // it was created with, nothing carried over from any other account
+    // sharing its label.
+    const balanceMicro = await balance(env, owner.id);
+    return Response.json({ token, user_id: owner.id, email: owner.email, balance_micro: balanceMicro, balance_usd: usd(balanceMicro) });
   }
   if (path === "/admin" || path.startsWith("/admin/")) {
     // One canonical host for administration too: opening /admin on the
@@ -1278,37 +1318,33 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
     }
     if (!signedIn) return html(LOGIN, 401);
     if (path === "/admin/approve") {
-      const email = String(form.get("email")).trim().toLowerCase();
+      const email = String(form.get("email") ?? "").trim().toLowerCase();
       const balanceUsd = Number(form.get("balance_usd"));
       const nonce = String(form.get("nonce") ?? "");
       // The form's own nonce is the ledger ref, so a double click replays
-      // one issuance and cannot grant twice, while every other rendered
-      // form is a separate issuance. A form without a nonce predates this
-      // page version; refuse it instead of inventing a ref for it.
-      // Only the refusal's deliberate top-up form sets existing_account: the
-      // one invite form must never silently land on an account that exists.
+      // one issuance and cannot grant twice or create two accounts, while
+      // every other rendered form is a separate issuance and a separate
+      // new account. A form without a nonce predates this page version;
+      // refuse it instead of inventing a ref for it. The email stays in
+      // the ref when present so a form rendered before the label stopped
+      // being identity still replays its original issuance.
       if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(nonce))
         return adminPage(env, `<p>That form is out of date, so nothing was granted. Use the form below:</p>`);
-      let made;
-      try {
-        made = await createInvite(env, { email, balance_usd: balanceUsd, ref: `beta-${email}-${nonce}`, existing_account: form.get("existing_account") === "1" });
-      } catch (error) {
-        if (error instanceof Fail && error.code === "account_exists")
-          return adminPage(env, `<h2>Not a fresh invite — nothing granted</h2><p><b>${escape(email)}</b> already has an account, so no new invite was created and nothing was granted. Inviting this email would NOT be a fresh invite: its balance and job history would carry over and its link would be replaced. Use a different email for a new isolated account, or deliberately top up this existing account:</p>`, email, String(balanceUsd));
-        throw error;
-      }
-      // The outcome is the headline, not a parenthesis: which account the
-      // money landed on must be unmissable. A replayed form (double click)
-      // says so instead of claiming a second top-up.
+      const made = await issueGrant(env, "invite", { email: email || null, balance_usd: balanceUsd, ref: email ? `beta-${email}-${nonce}` : `beta-${nonce}` });
+      // The outcome is the headline, not a parenthesis: a fresh isolated
+      // account, or the same issuance replayed by a double click. There
+      // is no third outcome on this page — an invite never lands on an
+      // existing account.
       const headline = made.replayed
         ? `<h2>Same issuance replayed — nothing granted again</h2>`
-        : made.account_created
-          ? `<h2>NEW account created</h2>`
-          : `<h2>EXISTING account topped up — not a fresh invite; balance and job history carry over</h2>`;
+        : `<h2>NEW account created</h2>`;
+      const who = made.email ? `<b>${escape(made.email)}</b> (${escape(made.user_id)})` : `<b>${escape(made.user_id)}</b> (no email label)`;
       if (made.link_replaced)
-        return adminPage(env, `${headline}<p><b>${escape(email)}</b>: ${escape(dollars(made.balance_micro))} balance. A newer invite replaced this form's link while granting, so that link no longer works — send the newest link instead. Do not grant again to fix the link.</p>`);
-      const mail = `mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent("Your spyglass beta access")}&body=${encodeURIComponent(`You are in. Open your private link:\n${made.link}`)}`;
-      return adminPage(env, `${headline}<p><b>${escape(email)}</b>: ${escape(dollars(made.balance_micro))} balance. ${made.emailed ? "The link was emailed." : `Send them this link (<a href="${escape(mail)}">open in your email app</a>):`}</p><pre>${escape(made.link)}</pre>`);
+        return adminPage(env, `${headline}<p>${who}: ${escape(dollars(made.balance_micro))} balance. A newer invite replaced this form's link while granting, so that link no longer works — send the newest link instead. Do not grant again to fix the link.</p>`);
+      if (!made.email)
+        return adminPage(env, `${headline}<p>${who}: ${escape(dollars(made.balance_micro))} balance. Send them this link:</p><pre>${escape(made.link)}</pre>`);
+      const mail = `mailto:${encodeURIComponent(made.email)}?subject=${encodeURIComponent("Your spyglass beta access")}&body=${encodeURIComponent(`You are in. Open your private link:\n${made.link}`)}`;
+      return adminPage(env, `${headline}<p>${who}: ${escape(dollars(made.balance_micro))} balance. ${made.emailed ? "The link was emailed." : `Send them this link (<a href="${escape(mail)}">open in your email app</a>):`}</p><pre>${escape(made.link)}</pre>`);
     }
     throw new Fail(404, "not_found", "Unknown page.");
   }
@@ -1330,10 +1366,29 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
   // Beta administration: create users and grant free balance. There is no payment yet.
   if (path.startsWith("/v1/admin/") && method === "POST") {
     if (!env.ADMIN_SECRET || bearer(request) !== env.ADMIN_SECRET) throw new Fail(401, "not_authenticated", "Admin only.");
-    const input = await body<{ email: string; balance_usd?: number; credits?: number; ref: string; existing_account?: boolean }>(request);
+    const input = await body<{ email?: string | null; user_id?: string; balance_usd?: number; credits?: number; ref: string; existing_account?: boolean }>(request);
     if (input.credits !== undefined)
       throw new Fail(410, "upgrade_required", "Credits are gone. Send balance_usd in dollars (0 for a link without a grant).");
-    if (path === "/v1/admin/invites") return Response.json(await createInvite(env, input));
+    if (path === "/v1/admin/invites") {
+      // The old flag asked an invite to land on an existing account.
+      // That path no longer exists: an invite always creates a new
+      // isolated account, and granting on an existing one is the
+      // separate named top-up action below, addressed by user_id.
+      if (input.existing_account)
+        throw new Fail(400, "bad_invite", "existing_account is gone: an invite always creates a new isolated account. To grant on an existing account, POST /v1/admin/top-ups with its user_id (node api/admin.mjs topup <user_id> <amount>).");
+      // A user_id on an invite would be silently ignored while a new
+      // account is created; refuse it so the two actions never blur.
+      if (input.user_id !== undefined)
+        throw new Fail(400, "bad_invite", "An invite takes no user_id: it always creates a new isolated account. To grant on an existing account, POST /v1/admin/top-ups with its user_id (node api/admin.mjs topup <user_id> <amount>).");
+      return Response.json(await issueGrant(env, "invite", input));
+    }
+    if (path === "/v1/admin/top-ups") {
+      // A top-up is addressed by user_id alone; an email label on it
+      // would be silently ignored while money lands by id.
+      if (input.email !== undefined || input.existing_account !== undefined)
+        throw new Fail(400, "bad_invite", "A top-up takes no email label: it grants on exactly the account its user_id names. To create a new isolated account instead, POST /v1/admin/invites.");
+      return Response.json(await issueGrant(env, "topup", input));
+    }
     throw new Fail(404, "not_found", "Unknown endpoint.");
   }
 
@@ -1467,7 +1522,7 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
   }
 
   const me = await user(request, env);
-  if (path === "/v1/me" && method === "GET") return Response.json({ email: me.email });
+  if (path === "/v1/me" && method === "GET") return Response.json({ user_id: me.id, email: me.email });
   if (path === "/v1/auth/logout" && method === "POST") {
     await env.DB.prepare("DELETE FROM tokens WHERE hash = ?").bind(await sha(bearer(request))).run();
     return Response.json({ ok: true });

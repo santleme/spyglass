@@ -23,9 +23,9 @@ spyglass <command> [options]
 
 | Command | Does |
 |---|---|
-| `join <link>` | Signs this machine in with an invite link. |
+| `join <link>` | Signs this machine in with an invite link and prints the account's exact balance. |
 | `login` | Signs in through the browser. Prints a URL and a code. |
-| `whoami` | Prints the account email. |
+| `whoami` | Prints the account email label, or its `user_id` when there is none. |
 | `balance` | Prints the dollar balance and the recent ledger entries. |
 | `logout` | Revokes the token and deletes the saved config. |
 | `limits` | Prints the balance and the active jobs. |

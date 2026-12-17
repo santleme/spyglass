@@ -16,6 +16,9 @@ const d1 = (...args) => {
 d1("--file", "schema.sql");
 const columns = JSON.parse(d1("--command", "PRAGMA table_info(users)", "--json"));
 if (!columns[0]?.results?.some((column) => column.name === "invite_ref")) d1("--file", "migrations/0003_invite_revocation.sql");
+// Email is an optional label, not an identity (0009): a database created
+// before that still has users.email NOT NULL UNIQUE and is rebuilt once.
+if (columns[0]?.results?.some((column) => column.name === "email" && column.notnull)) d1("--file", "migrations/0009_email_is_a_label.sql");
 const jobColumns = JSON.parse(d1("--command", "PRAGMA table_info(jobs)", "--json"));
 if (!jobColumns[0]?.results?.some((column) => column.name === "purged_at")) d1("--file", "migrations/0004_idempotency_tombstone.sql");
 const ledgerColumns = JSON.parse(d1("--command", "PRAGMA table_info(ledger)", "--json"));
