@@ -123,6 +123,14 @@ jobs:
           if echo "$email_notnull" | grep -qE '"nn": ?1'; then
             npx wrangler d1 execute spyglass --remote --command="$(cat migrations/0009_email_is_a_label.sql)"
           fi
+          # 0010: email is the account identity again — merge any
+          # duplicate-email accounts 0009 allowed into the oldest one and
+          # restore uniqueness, before the Worker deploy in this same job.
+          # Gated on the unique index being absent; idempotent if repeated.
+          email_unique=$(npx wrangler d1 execute spyglass --remote --json --command "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'users_email_unique'")
+          if ! echo "$email_unique" | grep -q users_email_unique; then
+            npx wrangler d1 execute spyglass --remote --command="$(cat migrations/0010_email_is_identity.sql)"
+          fi
       - run: npx wrangler deploy
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
