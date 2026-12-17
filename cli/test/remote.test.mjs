@@ -297,3 +297,36 @@ test("public DNS verification follows only the queried name's CNAME chain", asyn
     globalThis.fetch = realFetch;
   }
 });
+
+test("embedded credentials are rejected on the link and on redirects", async () => {
+  let requests = 0;
+  await assert.rejects(
+    fetchPublic(new URL("https://user:pass@media.example.org/movie.webm"), resolveSynthetic,
+      async () => { requests++; return new Response(); }, verifyWikimedia),
+    (error) => error.code === "unsafe_url",
+  );
+  assert.equal(requests, 0);
+  await assert.rejects(
+    fetchPublic(new URL("https://media.example.org/movie.webm"), resolveSynthetic, async () => {
+      requests++;
+      return Response.redirect("https://user:pass@cdn.example.org/movie.webm", 302);
+    }, verifyWikimedia),
+    (error) => error.code === "unsafe_url",
+  );
+  assert.equal(requests, 1);
+});
+
+test("only 198.18.0.0/15 counts as synthetic, not its neighbours", async () => {
+  // Documentation ranges beside 198.18.0.0/15 are not synthetic and not
+  // public; public-DNS verification must not legitimise them.
+  for (const address of ["198.51.100.7", "192.0.2.1", "203.0.113.1"]) {
+    const answers = [{ address, family: 4 }];
+    let requests = 0;
+    await assert.rejects(
+      fetchPublic(new URL("https://media.example.org/movie.webm"), async () => answers,
+        async () => { requests++; return new Response(); }, verifyWikimedia),
+      (error) => error.code === "unsafe_url",
+    );
+    assert.equal(requests, 0, address);
+  }
+});

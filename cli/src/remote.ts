@@ -217,7 +217,8 @@ export async function fetchPublic(
     const next = new URL(location, url);
     if (url.protocol === "https:" && next.protocol !== "https:")
       throw new CliError("Refusing an insecure redirect from HTTPS to HTTP.", 2, "unsafe_url");
-    await assertPublicDestination(next, resolveHost, verifyHost);
+    // No pre-validation here: the loop top revalidates the new URL before
+    // any request, and validating twice would double the DoH queries.
     url.href = next.href;
   }
 }
