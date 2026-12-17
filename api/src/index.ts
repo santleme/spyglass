@@ -123,7 +123,11 @@ function jobTimings(job: Job, report: Record<string, unknown> | null): Timings {
     const value = fromReport[field];
     timings[field] = typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
     if (timings[field] !== null) delete reasons[field];
+    // A failed/cancelled job's stored report may be container
+    // telemetry only; its unmeasured stages are job_not_completed,
+    // never not_measured merely because that telemetry exists.
     else reasons[field] ??= field.startsWith("client_") ? "measured_by_client"
+      : ["failed", "cancelled"].includes(job.state) ? "job_not_completed"
       : report ? "not_measured" : "job_not_completed";
   }
   if (job.queued_at_ms !== null && job.processing_at_ms !== null) {
@@ -761,6 +765,11 @@ async function view(env: Env, job: Job, options: { evidence?: boolean } = {}) {
   // in the done handler).
   const report = stored && typeof stored === "object" ? { ...stored } : stored;
   if (report) delete report.evidence;
+  // A failed job's stored report is container telemetry only (see the
+  // done handler); the public contract stays report: null, with the
+  // telemetry surfacing through timings below.
+  const publicReport = report && Object.keys(report).every((key) => key === "timings")
+    ? null : report;
   let evidence = null;
   if (discovery && options.evidence !== false && !evidenceExpired(job)) {
     try { evidence = compactEvidence(stored?.evidence, job.id); }
@@ -775,7 +784,7 @@ async function view(env: Env, job: Job, options: { evidence?: boolean } = {}) {
           reserved_usd: usd(job.reserved), used_usd: job.used === null ? null : usd(job.used) }
       : { reserved: job.reserved, used: job.used }),
     error: job.error,
-    config, report,
+    config, report: publicReport,
     timings: jobTimings(job, stored && typeof stored === "object" ? stored : null),
     ...(job.progress ? { progress: JSON.parse(job.progress) as Progress } : {}),
     created_at: job.created_at, updated_at: job.updated_at,
@@ -1381,7 +1390,7 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
       return Response.json({ ok: true });
     }
     if (kind === "done" && method === "POST") {
-      const result = await body<{ report?: { images: number; objects?: number; sampled_frames?: number; produced?: { video_frames?: number; images?: number }; kind?: string; concepts?: Array<Record<string, unknown>>; timings?: Record<string, unknown> }; error?: string; progress?: unknown }>(request);
+      const result = await body<{ report?: { images: number; objects?: number; sampled_frames?: number; produced?: { video_frames?: number; images?: number }; kind?: string; concepts?: Array<Record<string, unknown>>; timings?: Record<string, unknown> }; error?: string; progress?: unknown; timings?: Record<string, unknown> }>(request);
       const last = parseProgress(result.progress);
       // Cosmetic: the results are already uploaded, and the runner does not send `done` twice.
       if (last) await saveProgress(env, job, last).catch((error) => console.error("Could not save final progress:", job.id, String(error)));
@@ -1457,7 +1466,35 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
         const producedUnits = config2.kind === "discover" ? (result.report.sampled_frames ?? config2.frames) : result.report.images;
         await finish(env, job, "completed", spent, { report: JSON.stringify(result.report), units: producedUnits });
       }
-      else await finish(env, job, "failed", 0, { error: String(result.error ?? "Processing failed.").slice(0, 500) });
+      else {
+        // Failed jobs occupied a container and left an idle tail too:
+        // persist the runner's container telemetry (whitelisted,
+        // sanitised) as a timings-only stored report so the job view's
+        // timings carry it. Billing and the public report contract
+        // (report: null on failure) are unchanged. function_finished_at_ms
+        // is the runner clock beside dispatched_at_ms on the API clock;
+        // both are NTP-synced, residual skew is milliseconds of declared
+        // noise when measuring gaps between calls.
+        const raw = (result.timings && typeof result.timings === "object" && !Array.isArray(result.timings))
+          ? result.timings : {};
+        const telemetry: Record<string, unknown> = {};
+        if (typeof raw.container_id === "string" && raw.container_id.length > 0 && raw.container_id.length <= 64)
+          telemetry.container_id = raw.container_id;
+        if (typeof raw.warm_container === "boolean") telemetry.warm_container = raw.warm_container;
+        if (typeof raw.finalize_seconds === "number" && Number.isFinite(raw.finalize_seconds)
+            && raw.finalize_seconds >= 0)
+          telemetry.finalize_seconds = Math.round(raw.finalize_seconds * 1000) / 1000;
+        for (const key of ["function_finished_at_ms", "container_process_started_at_ms",
+                           "container_enter_started_at_ms", "container_enter_finished_at_ms"]) {
+          const value = raw[key];
+          if (typeof value === "number" && Number.isFinite(value) && value > 0)
+            telemetry[key] = Math.floor(value);
+        }
+        await finish(env, job, "failed", 0, {
+          error: String(result.error ?? "Processing failed.").slice(0, 500),
+          ...(Object.keys(telemetry).length ? { report: JSON.stringify({ timings: telemetry }) } : {}),
+        });
+      }
       // Discover inputs are NOT purged here: they are the reusable asset an
       // agent-guided annotate job reads for up to 24 hours, after which the
       // scheduled retention purge removes them. Annotate inputs are purged
