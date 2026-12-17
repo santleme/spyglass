@@ -115,6 +115,14 @@ jobs:
           if ! echo "$columns" | grep -q dispatched_at_ms; then
             npx wrangler d1 execute spyglass --remote --command="$(cat migrations/0008_job_dispatch.sql)"
           fi
+          # 0009: email becomes an optional label (drop UNIQUE/NOT NULL) so
+          # every invite creates a new isolated account. Gated on the old
+          # NOT NULL still being present; runs before the Worker deploy in
+          # this same job. See the migration file for rollback terms.
+          email_notnull=$(npx wrangler d1 execute spyglass --remote --json --command "SELECT \"notnull\" AS nn FROM pragma_table_info('users') WHERE name = 'email'")
+          if echo "$email_notnull" | grep -qE '"nn": ?1'; then
+            npx wrangler d1 execute spyglass --remote --command="$(cat migrations/0009_email_is_a_label.sql)"
+          fi
       - run: npx wrangler deploy
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
