@@ -237,7 +237,7 @@ Progress goes to stderr. When stdout is not a terminal, or with `--json`, each e
 - `discovered`: `annotate --objects auto` finished discovery. Fields: `job` (the discovery job), `objects` (the names to label) and `cost_used_micro` (the discovery hold, refunded unless the annotation is cancelled while still uploading).
 - `downloading`: a direct media link is fetched to this machine before the upload. Fields: `file` (the file name).
 - `results_expired`: the results of an earlier job with the same settings were deleted, so a new job starts and is charged again. Fields: `job` (the expired job).
-- `rate_limited`: the API answered 429 to a read request, and the CLI waits and retries, up to three times. Fields: `wait_seconds`, always 30.
+- `rate_limited`: the API answered 429 to a read request, and the CLI waits and retries, up to three times. Fields: `wait_seconds`, the wait the API asked for in its `Retry-After` header, clamped to 1–60 seconds (30 when the header is missing or unusable).
 
 Example values, one event per line:
 
@@ -252,7 +252,7 @@ Example values, one event per line:
 {"event":"discovered","job":"job_9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d","objects":["hand","screwdriver"],"cost_used_micro":250000}
 {"event":"downloading","file":"clip.mp4"}
 {"event":"results_expired","job":"job_4f1c9a2b7d3e4f5a8b9c0d1e2f3a4b5c"}
-{"event":"rate_limited","wait_seconds":30}
+{"event":"rate_limited","wait_seconds":12}
 ```
 
 ### Progress display

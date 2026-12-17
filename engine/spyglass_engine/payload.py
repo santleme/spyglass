@@ -23,9 +23,13 @@ MAX_ANNOTATE_FRAMES = 2000
 MAX_DISCOVER_FRAMES = 20
 FORMATS = ("coco", "yolo", "yolo-seg")
 MEDIA = re.compile(r"\.(jpe?g|png|webp|bmp|mp4|mov|mkv|webm|avi)$", re.IGNORECASE)
-# Same control range the API forbids. Deliberately not str.isprintable():
-# that also rejects Unicode spaces such as U+202F (narrow no-break space,
-# common in screenshot names), which the API accepts and uploads fine.
+# Same control range the API forbids in file names. Deliberately not
+# str.isprintable() there: that also rejects Unicode spaces such as U+202F
+# (narrow no-break space, common in screenshot names), which the API
+# accepts and uploads fine. Class names and prompts are the opposite:
+# pipeline.clean_object_specs requires str.isprintable(), so the guard
+# checks them the same way and refuses pre-spawn what the pipeline would
+# refuse after the container started.
 CONTROL = re.compile(r"[\x00-\x1f]")
 JOB_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 
@@ -98,6 +102,7 @@ def validate_job(job, kind):
     if not isinstance(objects, list) or not 1 <= len(objects) <= MAX_CONCEPTS:
         raise PayloadError(f"config.objects must list 1 to {MAX_CONCEPTS} concepts")
     classes = []
+    prompts = []
     for concept in objects:
         # A plain name, or {class, prompt}: the class is exported, the
         # single prompt is what the model is asked to find.
@@ -106,16 +111,21 @@ def validate_job(job, kind):
                 raise PayloadError(f"unsupported concept: {concept!r}")
             name, prompt = concept.get("class"), concept.get("prompt")
             if prompt is not None and (not isinstance(prompt, str) or not prompt.strip()
-                                       or len(prompt.strip()) > 200 or CONTROL.search(prompt)):
+                                       or len(prompt.strip()) > 200
+                                       or not prompt.strip().isprintable()):
                 raise PayloadError(f"unsupported prompt: {prompt!r}")
         else:
-            name = concept
+            name, prompt = concept, None
         if (not isinstance(name, str) or not name.strip()
-                or len(name.strip()) > 100 or CONTROL.search(name)):
+                or len(name.strip()) > 100 or not name.strip().isprintable()):
             raise PayloadError(f"unsupported concept: {concept!r}")
         classes.append(name.strip())
+        prompts.append(prompt.strip() if isinstance(prompt, str) and prompt.strip()
+                       else name.strip())
     if len(set(classes)) != len(classes):
         raise PayloadError("concepts must be distinct")
+    if len(set(prompts)) != len(prompts):
+        raise PayloadError("effective prompts must be distinct")
 
     if config.get("format", "coco") not in FORMATS:
         raise PayloadError(f"config.format must be one of {', '.join(FORMATS)}")
