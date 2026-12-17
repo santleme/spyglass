@@ -199,3 +199,37 @@ test("stats count actual Clef calls, grouped per frame", async () => {
   await verifyConcepts(undefined, noAi, frame, () => {}, noAiStats);
   assert.equal(noAiStats.calls, 0);
 });
+
+test("NaN and Infinity probabilities never verify a concept", async () => {
+  for (const bad of [NaN, Infinity, -Infinity]) {
+    const report = { concepts: [{ name: "chicken wing", categories: { food: 1 }, frames_seen: 1, frame_indices: [0] }] };
+    const failures = [];
+    await verifyConcepts({ run: async () => ({ answers: { q0: { noul: bad } } }) }, report, frame,
+      () => failures.push(1));
+    assert.deepEqual(report.concepts.map((c) => [c.name, c.verified]), [["chicken wing", null]],
+      `${bad} is inconclusive, not present`);
+    assert.equal(failures.length, 1);
+  }
+});
+
+test("rejection without engine evidence still carries frames and relations", async () => {
+  const absentAi = { run: async () => ({ answers: { q0: { noul: 0.008 } } }) };
+  const report = { concepts: [{ name: "chicken wing", categories: { food: 1 }, frames_seen: 1, frame_indices: [0] }] };
+  await verifyConcepts(absentAi, report, frame);
+  assert.deepEqual(report.evidence.frames, []);
+  assert.deepEqual(report.evidence.relations, []);
+  assert.equal(report.evidence.verifier_rejections.length, 1);
+});
+
+test("verifier rejections alone cannot overflow the evidence budget", async () => {
+  const absentAi = { run: async (model, input) => ({ answers: Object.fromEntries(
+    Object.keys(input.questions).map((k) => [k, { noul: 0.008 }])) }) };
+  const big = "x".repeat(60_000);
+  const report = { concepts: Array.from({ length: 20 }, (_, i) => ({
+    name: `chicken wing ${i}`, categories: { food: 1, animal: 1 }, frames_seen: 1,
+    frame_indices: [0], example_phrases: [big] })) };
+  await verifyConcepts(absentAi, report, frame);
+  assert.ok(JSON.stringify(report.evidence).length <= 512 * 1024,
+    `evidence is ${JSON.stringify(report.evidence).length} chars`);
+  assert.ok(report.evidence.degradation.dropped.includes("verifier_rejections"));
+});

@@ -2586,3 +2586,75 @@ test("invites: redeeming the same link twice mints two working sessions (charact
   assert.equal((await call("/v1/me", { token: t1.data.token })).data.email, email);
   assert.equal((await call("/v1/me", { token: t2.data.token })).data.email, email);
 });
+
+test("DELETE claims the discovery atomically: no reuse, alias 404, race has one winner", async () => {
+  const { token } = await account("delete-race", 10_000);
+  const discovery = await guidedDiscovery(token, "delete-disc");
+  const [deleted, annotate] = await Promise.all([
+    call(`/v1/jobs/${discovery}`, { method: "DELETE", token }),
+    annotateFrom(token, "delete-ann", discovery),
+  ]);
+  const winners = [deleted.status === 200, annotate.status === 201].filter(Boolean).length;
+  assert.equal(winners, 1, `exactly one of DELETE/annotate wins (${deleted.status}/${annotate.status})`);
+  if (deleted.status === 200) {
+    assert.equal((await call(`/v1/discoveries/${discovery}`, { token })).status, 404,
+      "inputs purged: the alias answers 404 as documented");
+    const view = (await call(`/v1/jobs/${discovery}`, { token })).data;
+    assert.equal(view.reusable, false);
+    assert.equal(view.reusable_unavailable_reason, "purged");
+    assert.equal((await annotateFrom(token, "delete-ann-2", discovery)).status, 400,
+      "a deleted discovery cannot be linked again");
+    assert.equal((await call(`/v1/jobs/${discovery}`, { method: "DELETE", token })).status, 200,
+      "delete is idempotent");
+  } else {
+    await cancel(token, annotate.data.id);
+  }
+});
+
+test("form and auth parsing reject blanks and malformed bodies, never 500", async () => {
+  const ip = `forms-${run}`;
+  assert.equal((await call("/activate", { method: "PUT", headers: { "cf-connecting-ip": ip } })).status, 404);
+  const malformed = await fetch(`${API}/activate`, { method: "POST",
+    headers: { "content-type": "multipart/form-data; boundary=nope", "cf-connecting-ip": ip }, body: "garbage" });
+  assert.equal(malformed.status, 400, "malformed formData is a 400");
+  assert.equal((await call("/v1/auth/invite", { method: "POST", json: {}, headers: { "cf-connecting-ip": ip } })).status, 401);
+  assert.equal((await call("/v1/auth/token", { method: "POST", json: {}, headers: { "cf-connecting-ip": ip } })).status, 400);
+  const cookie = await adminCookie(ip);
+  const page = await (await fetch(`${API}/admin`, { headers: { cookie, "cf-connecting-ip": ip } })).text();
+  const [form] = approveForms(page);
+  const blank = await adminPost({ ...form.fields, email: `blank-${run}@example.com`, balance_usd: "" }, cookie, ip);
+  assert.equal(blank.status, 200);
+  assert.match(await blank.text(), /Enter a balance amount/);
+  const { data } = await call("/v1/admin/invites", { method: "POST", token: vars.ADMIN_SECRET,
+    json: { email: `blank-${run}@example.com`, balance_usd: 0, ref: `blank-check-${run}` } });
+  assert.equal(data.account_created, true, "the blank form granted nothing and created no account");
+});
+
+test("scheduled tick continues past a failing item", async () => {
+  const { token } = await account("cron-continue", 100);
+  const { data: job } = await create(token, "cron-stuck");
+  const old = Math.floor(Date.now() / 1000) - 100_000;
+  sql(`UPDATE jobs SET state = 'queued', updated_at = ${old} WHERE id = '${job.id}'`);
+  // Reconcile's finish() throws for this job; later sweeps must still run.
+  sql(`CREATE TRIGGER fail_reconcile BEFORE UPDATE ON jobs WHEN NEW.id = '${job.id}' AND NEW.state = 'failed' BEGIN SELECT RAISE(ABORT, 'boom'); END`);
+  sql(`INSERT INTO devices (device_hash, user_code, expires_at) VALUES ('cron-dead-${run}', 'DEADCODE', 1)`);
+  try {
+    assert.equal((await fetch(`${API}/cdn-cgi/local/scheduled`)).status, 200);
+  } finally { sql(`DROP TRIGGER fail_reconcile`); }
+  assert.equal(sqlQuery(`SELECT COUNT(*) AS n FROM devices WHERE device_hash = 'cron-dead-${run}'`)[0].n, 0,
+    "device cleanup ran despite the failing reconcile");
+});
+
+test("DELETE of a failed job without a report stays readable and idempotent", async () => {
+  const { token } = await account("delete-failed", 100);
+  const { data: job } = await create(token, "delete-failed-job");
+  // A failed job often has no report; the explicit-delete claim must not
+  // turn it into a retention tombstone that 404s its own view and retry.
+  sql(`UPDATE jobs SET state = 'failed', report = NULL, error = 'boom' WHERE id = '${job.id}'`);
+  assert.equal((await call(`/v1/jobs/${job.id}`, { method: "DELETE", token })).status, 200);
+  const view = await call(`/v1/jobs/${job.id}`, { token });
+  assert.equal(view.status, 200, "explicitly deleted failed job still answers its view");
+  assert.equal(view.data.state, "failed");
+  assert.equal((await call(`/v1/jobs/${job.id}`, { method: "DELETE", token })).status, 200,
+    "second delete is idempotent, not 404");
+});
