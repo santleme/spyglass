@@ -13,8 +13,8 @@ import test from "node:test";
 // dimensions, because the 32x32-viewBox icon.svg reads as 32x32 to
 // rasterizers, below Google's 112x112 organization-logo minimum) and
 // the generated card. No invented entity facts:
-// contact email stays out because it is env-driven (NEXT_PUBLIC_CONTACT_EMAIL
-// in page.tsx), so hardcoding it here would drift from the published one.
+// contact email stays out of the JSON-LD; the published address is the
+// NEXT_PUBLIC_CONTACT_EMAIL default in page.tsx (coimbra@spyglass.run).
 
 const root = path.join(import.meta.dirname, "..");
 const read = (relative) => readFileSync(path.join(root, relative), "utf8");
@@ -79,4 +79,10 @@ test("the organization logo is a raster at or above Google's 112x112 minimum", (
   const robots = read("public/robots.txt");
   assert.ok(robots.includes("Allow: /"));
   assert.doesNotMatch(robots, /Disallow:.*logo/);
+});
+
+test("landing contact email defaults to coimbra@spyglass.run, never a personal inbox", () => {
+  const page = read("src/app/page.tsx");
+  assert.ok(page.includes('process.env.NEXT_PUBLIC_CONTACT_EMAIL || "coimbra@spyglass.run"'));
+  assert.doesNotMatch(page, /@gmail\.com/, "landing must not publish a personal Gmail");
 });
