@@ -309,7 +309,7 @@ class Sam3:
         return self._find_stages[count]
 
     def _detections(self, class_id, probs, boxes, masks, width, height, score_digits=4,
-                    presence=None):
+                    presence=None, threshold=None):
         """One concept's slice of a grounding output -> detection dicts.
 
         Shared by the serial and batched paths, so the A/B measures the head
@@ -327,7 +327,11 @@ class Sam3:
         exported as None, never fabricated.
         """
         combined = probs * presence if presence is not None else probs
-        keep = combined > self.processor.confidence_threshold
+        # threshold=None is the delivery rule; the experimental Contrast
+        # pass measures competitors below it (see contrast.py) without
+        # moving what annotate delivers.
+        keep = combined > (self.processor.confidence_threshold
+                           if threshold is None else threshold)
         boxes = self._box_ops.box_cxcywh_to_xyxy(boxes[keep]) * \
             self.torch.tensor([width, height, width, height], device=self.device)[None, :]
         masks = self._interpolate(masks[keep].unsqueeze(1), (height, width),
@@ -345,7 +349,8 @@ class Sam3:
                 for box, local, score, mask in zip(
                     boxes, probs[keep], combined[keep], masks, strict=True)]
 
-    def _ground(self, backbone_out, concepts, class_offset, width, height, score_digits=4):
+    def _ground(self, backbone_out, concepts, class_offset, width, height, score_digits=4,
+                threshold=None):
         """One grounding pass for `concepts` (a chunk), detections in order."""
         backbone_out.update(self._language_batch(concepts))
         find_stage, dummy = self._find_stage(len(concepts))
@@ -359,10 +364,32 @@ class Sam3:
             detections += self._detections(class_offset + index, localization[index],
                                            output["pred_boxes"][index],
                                            output["pred_masks"][index], width, height,
-                                           score_digits, presence=presence[index])
+                                           score_digits, presence=presence[index],
+                                           threshold=threshold)
         return detections
 
+    def contrast(self, image, competitors):
+        """Experimental Contrast competitor pass (see contrast.py).
+
+        A separate grounding pass at the measurement threshold, scores
+        unrounded, class_id indexing `competitors`. Separate on purpose:
+        folding competitors into the annotate call would change the batched
+        grounding shape the delivered annotations were computed under, and
+        Contrast must never move the dataset it describes. The cost is one
+        extra image-tower + grounding pass per frame that has a person
+        annotation; reusing the annotate backbone is a later optimisation,
+        to be measured before it is claimed.
+        """
+        from .contrast import MEASUREMENT_THRESHOLD
+
+        return self._predict(image, competitors, score_digits=None,
+                             threshold=MEASUREMENT_THRESHOLD, stamp_strategy=False)
+
     def __call__(self, image, concepts, score_digits=4):
+        return self._predict(image, concepts, score_digits=score_digits)
+
+    def _predict(self, image, concepts, score_digits=4, threshold=None,
+                 stamp_strategy=True):
         # score_digits=None exports the unrounded score: benchmarks re-score
         # operating points offline and must reproduce the strict
         # probs > threshold keep rule exactly, which 4-decimal rounding
@@ -383,9 +410,12 @@ class Sam3:
             chunk = resolve_concept_chunk(
                 getattr(self, "concept_batch", 1), len(concepts))
             # Stamped before branching so the record describes the path
-            # this call takes, even if a later frame fails.
-            self.last_concept_strategy = describe_concept_strategy(
-                getattr(self, "concept_batch", 1), len(concepts))
+            # this call takes, even if a later frame fails. The Contrast
+            # pass does not stamp: concept_batching describes the annotate
+            # pass that produced the dataset, not the measurement after it.
+            if stamp_strategy:
+                self.last_concept_strategy = describe_concept_strategy(
+                    getattr(self, "concept_batch", 1), len(concepts))
             if chunk > 1 and len(concepts) > 1:
                 # All concepts (or chunks of them) in one grounding pass each:
                 # same backbone_out, language inputs stacked from the cache.
@@ -393,7 +423,8 @@ class Sam3:
                 # tiling changes with batch shape. Fails loud, no fallback.
                 for start in range(0, len(concepts), chunk):
                     detections += self._ground(backbone_out, concepts[start:start + chunk],
-                                               start, width, height, score_digits)
+                                               start, width, height, score_digits,
+                                               threshold=threshold)
                 return detections
             if self._dummy_prompt is None:
                 self._dummy_prompt = processor.model._get_dummy_prompt()
@@ -410,5 +441,6 @@ class Sam3:
                 detections += self._detections(class_id, localization[0],
                                                output["pred_boxes"][0],
                                                output["pred_masks"][0], width, height,
-                                               score_digits, presence=presence[0])
+                                               score_digits, presence=presence[0],
+                                               threshold=threshold)
         return detections

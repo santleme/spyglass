@@ -133,4 +133,21 @@ def validate_job(job, kind):
         value = config.get(field)
         if value is not None and not _positive_number(value):
             raise PayloadError(f"config.{field} must be a positive number or null")
+    contrast = config.get("experimental_contrast")
+    if contrast is not None:
+        # Same rule the pipeline enforces, checked pre-spawn: experimental
+        # Contrast is validated for person only, with the frozen competitor
+        # set, and person must be one of the annotated classes.
+        from .contrast import COMPETITORS, CONTRAST_CLASS
+
+        if isinstance(contrast, str):
+            contrast = {"class": contrast}
+        if (not isinstance(contrast, dict) or set(contrast) - {"class", "against"}
+                or contrast.get("class") != CONTRAST_CLASS
+                or ("against" in contrast
+                    and tuple(contrast["against"] or ()) != COMPETITORS)
+                or CONTRAST_CLASS not in classes):
+            raise PayloadError(
+                "config.experimental_contrast must be {class: 'person'} "
+                "with person among config.objects")
     return job

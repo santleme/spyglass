@@ -56,6 +56,7 @@ spyglass <command> [options]
 | `--dedup <difference>` | None | Drop near-identical video frames. Lower values drop fewer frames. |
 | `--discover-frames <n>` | `20` | Only with `--objects auto`. Frames to sample for discovery, 1 to 20. Discovery is included. |
 | `--discovery-id <job>` | None | Reuse a completed discovery's media instead of an input: no upload, `--objects` names the classes (not `auto`). |
+| `--experimental-contrast <class>` | None | Experimental, off unless the server operator enabled it: Contrast investigation signals for `person` (poster/statue/reflection/mannequin margins in `report.json`/`manifest.json`; annotations unchanged, never auto-excluded). `person` must be in `--objects`; not with `--objects auto`. No separate published price; `estimate` declares the terms. |
 
 ## Options for `annotate` only
 

@@ -232,6 +232,7 @@ def run_job(job, predict, first_use=None):
         _execute(job, lambda inputs, output, on_progress: annotate(
             [inputs], config["objects"], output, predict, config["format"],
             config["frames"], config["interval"], config["dedup"], on_progress=on_progress,
+            contrast=config.get("experimental_contrast"),
             first_inference_expected=None if first_use is None else claim is not None,
             on_first_inference=_first_call_marker(first_use, claim)),
             model_load_seconds=claim.load_seconds if claim else None,
