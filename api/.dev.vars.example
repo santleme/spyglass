@@ -9,3 +9,9 @@ RUNNER_URL=http://127.0.0.1:8788/
 # INVITE_SECRET=
 # RESEND_API_KEY=
 # MAIL_FROM=
+# Stripe top-ups (see STRIPE.md). Test-mode keys locally; without them
+# billing answers billing_not_configured and everything else works:
+# STRIPE_SECRET_KEY=sk_test_...
+# STRIPE_WEBHOOK_SECRET=whsec_...
+# BILLING_SUCCESS_URL=
+# BILLING_CANCEL_URL=

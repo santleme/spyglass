@@ -34,6 +34,7 @@ const ALLOWLIST = new Set([
   "get /v1/me",
   "post /v1/auth/logout",
   "get /v1/balance",
+  "post /v1/billing/checkout",
   "post /v1/estimates",
   "get /v1/discoveries/{job_id}",
   "post /v1/jobs",
@@ -185,11 +186,12 @@ test("headers serve the catalog and spec with discovery links", () => {
 // limit reasons, 429 headers and pricing examples are checked against
 // api/src, so editing the spec (or the API) without the other side fails CI.
 
-const apiSource = read("api/src/index.ts");
+const apiSource = read("api/src/index.ts") + read("api/src/billing.ts");
 
 // Every Fail(status, "code") the Worker throws, as "status code" pairs.
+// Billing throws BillingFail with the same shape; both count.
 const failPairs = new Set(
-  [...apiSource.matchAll(/new Fail\((\d+), "([a-z_]+)"/g)].map(
+  [...apiSource.matchAll(/new (?:Fail|BillingFail)\((\d+), "([a-z_]+)"/g)].map(
     (match) => `${match[1]} ${match[2]}`,
   ),
 );
@@ -207,6 +209,12 @@ const NON_CLIENT_PAIRS = new Set([
   "409 invite_revoked", // admin invite reissue
   "409 invite_unreproducible", // admin invite reissue
   "409 not_running", // runner-internal callbacks
+  "400 bad_signature", // Stripe webhook, not a client surface
+  "400 stripe_mismatch", // Stripe webhook, not a client surface
+  "400 livemode_mismatch", // Stripe webhook, not a client surface
+  "500 stripe_lookup_failed", // Stripe webhook retry signal, not a client surface
+  "500 unknown_payment", // Stripe webhook retry signal, not a client surface
+  "500 reversal_conflict", // Stripe webhook retry signal, not a client surface
 ]);
 const clientPairs = new Set([...failPairs].filter((pair) => !NON_CLIENT_PAIRS.has(pair)));
 // The global catch in the fetch handler: any unhandled throw is a 500.
@@ -269,6 +277,7 @@ test("each operation documents exactly the error statuses it can return", () => 
     "get /v1/me": ["401", "429", "500"],
     "post /v1/auth/logout": ["401", "429", "500"],
     "get /v1/balance": ["401", "429", "500"],
+    "post /v1/billing/checkout": ["400", "401", "429", "500", "502", "503"],
     "post /v1/estimates": ["400", "401", "429", "500"],
     "get /v1/discoveries/{job_id}": ["401", "404", "429", "500"],
     "post /v1/jobs": ["400", "401", "402", "409", "410", "429", "500"],

@@ -12,7 +12,7 @@ const examples = (lines: string[]) => `\nExamples:\n${lines.map((line) => `  ${l
 const GROUPS: [string, string[]][] = [
   ["Start here:", ["join", "estimate", "discover", "annotate"]],
   ["Check your work:", ["jobs", "status", "evidence", "download", "cancel"]],
-  ["Account:", ["balance", "limits", "whoami", "login", "logout", "doctor"]],
+  ["Account:", ["balance", "topup", "limits", "whoami", "login", "logout", "doctor"]],
 ];
 
 /** `summary` is the line in the command list, `description` opens the command's own help. */
@@ -58,6 +58,14 @@ const TEXT: Record<string, { summary: string; description?: string; after?: stri
   download: { summary: "download a job's dataset, waiting if it is still running" },
   cancel: { summary: "stop a job: always free, you are never charged for cancelling" },
   balance: { summary: "your dollar balance" },
+  topup: {
+    summary: "add balance by Pix or card",
+    description: "Add prepaid balance: prints a hosted Stripe Checkout link for one balance package, Pix charged in BRL or card in USD — choose exactly one. Opening the link credits nothing; the balance lands when the payment confirms (Pix confirms asynchronously), then spyglass balance shows it. Only works when payments are enabled on the deployment; until then it answers billing_not_configured and charges nothing.",
+    after: examples([
+      "spyglass topup --pix",
+      "spyglass topup --card",
+    ]),
+  },
   limits: { summary: "your balance and active jobs" },
   whoami: { summary: "show the account you are signed in to" },
   login: { summary: "sign in again in the browser", after: `\nNew here? Start with: ${JOIN}` },

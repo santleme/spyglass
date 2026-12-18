@@ -346,6 +346,24 @@ for missing or malformed labels. Report incompatibilities and review limitations
 claiming training readiness; never overwrite or merge into an existing dataset without verifying
 the mapping and the user's authorization for changes.
 
+## Balance and top-ups
+
+`spyglass balance --json` and `spyglass limits --json` report the dollar balance. When it cannot
+cover an authorised job (`insufficient_balance`, exit 4), do not lower the user's cap or frames on
+your own and never pay on the user's behalf: buying balance is the user's decision, including how
+they pay. With their go-ahead, run exactly one of:
+
+`spyglass topup --pix --json` (Pix, charged in BRL) or `spyglass topup --card --json` (card,
+charged in USD)
+
+It prints a hosted Stripe Checkout link (`checkout_url`, with `amount_minor`/`currency` charged
+and `credit_usd` of balance bought). Hand the link to the user to complete; opening it credits
+nothing. The balance lands when the payment confirms — Pix confirms asynchronously — so verify
+with `spyglass balance --json` before starting the job that needed it, and do not mint a second
+checkout while one is unpaid. Until payments are enabled on the deployment, `topup` answers
+`billing_not_configured` and charges nothing: report that honestly, do not retry in a loop, and
+balance still comes from invites.
+
 ## 6. Optional: audit the merged dataset
 
 A raw Spyglass delivery is unsplit: check `split.evaluation_ready` in

@@ -2,6 +2,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 // Runs against `wrangler dev` with a runner URL that this test controls (see api/README.md).
 import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
 import { createServer, request as httpRequest } from "node:http";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
@@ -16,6 +17,10 @@ const vars = {
 assert.ok(vars.ADMIN_SECRET, "TEST_ADMIN_SECRET must be set by test/run.mjs");
 const run = Date.now();
 let runner, lastJob, runnerStatus = 202;
+// Fake Stripe (port 8789, wired via STRIPE_API_BASE_URL in run.mjs):
+// records each Checkout Session form and answers like the real API.
+let stripeServer, lastCheckout;
+const stripeSessions = [];
 
 before(async () => {
   runner = createServer((req, res) => {
@@ -30,8 +35,19 @@ before(async () => {
     });
   });
   await new Promise((ok, fail) => runner.once("error", fail).listen(8788, "127.0.0.1", ok));
+  stripeServer = createServer((req, res) => {
+    let data = "";
+    req.on("data", (c) => (data += c));
+    req.on("end", () => {
+      lastCheckout = new URLSearchParams(data);
+      const session = { id: `cs_test_${run}_${stripeSessions.length}`, url: `https://checkout.stripe.com/c/pay/cs_test_${run}_${stripeSessions.length}` };
+      stripeSessions.push(session);
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(session));
+    });
+  });
+  await new Promise((ok, fail) => stripeServer.once("error", fail).listen(8789, "127.0.0.1", ok));
 });
-after(() => runner.close());
+after(() => { runner.close(); stripeServer.close(); });
 
 const call = async (path, { token, method = "GET", json, body, headers = {} } = {}) => {
   const response = await fetch(API + path, { method, body: json ? JSON.stringify(json) : body, headers: { ...(token && { authorization: `Bearer ${token}` }), ...headers } });
@@ -2763,4 +2779,70 @@ test("DELETE of a failed job without a report stays readable and idempotent", as
   assert.equal(view.data.state, "failed");
   assert.equal((await call(`/v1/jobs/${job.id}`, { method: "DELETE", token })).status, 200,
     "second delete is idempotent, not 404");
+});
+
+test("stripe top-up: checkout opens, webhook credits once, refund debits", async () => {
+  const { token } = await account("billing", 0);
+  assert.equal(await balanceMicro(token), 0);
+  assert.equal((await call("/v1/billing/checkout", { method: "POST", json: { payment_method: "pix" } })).status, 401,
+    "checkout needs an account token");
+  const bad = await call("/v1/billing/checkout", { method: "POST", token, json: { payment_method: "boleto" } });
+  assert.deepEqual([bad.status, bad.data.error.code], [400, "bad_billing_method"]);
+
+  const made = await call("/v1/billing/checkout", { method: "POST", token, json: { payment_method: "pix" } });
+  assert.equal(made.status, 200, JSON.stringify(made.data));
+  assert.deepEqual([made.data.amount_minor, made.data.currency, made.data.credit_micro], [9900, "brl", 20_000_000]);
+  assert.match(made.data.checkout_url, /^https:\/\/checkout\.stripe\.com\//);
+  assert.equal(lastCheckout.get("payment_method_types[0]"), "pix");
+  assert.equal(lastCheckout.get("line_items[0][price_data][unit_amount]"), "9900");
+  assert.equal(lastCheckout.get("metadata[spyglass_payment_id]"), made.data.payment_id);
+  assert.equal(await balanceMicro(token), 0, "opening the checkout credits nothing");
+
+  const sessionId = stripeSessions.at(-1).id;
+  let webhookSeq = 0;
+  const webhook = async (type, object, secret = process.env.TEST_STRIPE_WEBHOOK_SECRET) => {
+    // Real Stripe events carry unique ids and a livemode flag; the
+    // handler dedupes on the id and refuses mode mismatches.
+    const raw = JSON.stringify({ id: `evt_${run}_${++webhookSeq}`, type, livemode: false, data: { object } });
+    const at = Math.floor(Date.now() / 1000);
+    const signature = `t=${at},v1=${createHmac("sha256", secret).update(`${at}.${raw}`).digest("hex")}`;
+    return call("/v1/billing/stripe/webhook", {
+      method: "POST", body: raw,
+      headers: { "content-type": "application/json", "stripe-signature": signature },
+    });
+  };
+  const session = (paymentStatus) => ({
+    id: sessionId, payment_intent: `pi_test_${run}`, payment_status: paymentStatus,
+    amount_total: 9900, currency: "brl",
+    metadata: {
+      spyglass_payment_id: made.data.payment_id, package_id: made.data.package_id,
+      credit_micro: String(made.data.credit_micro),
+    },
+  });
+
+  // Pix confirms asynchronously: completed-but-unpaid credits nothing.
+  const waiting = await webhook("checkout.session.completed", session("unpaid"));
+  assert.deepEqual([waiting.status, waiting.data.credited], [200, false]);
+  assert.equal(await balanceMicro(token), 0);
+  // A forged signature is refused and credits nothing.
+  const forged = await webhook("checkout.session.async_payment_succeeded", session("paid"), "whsec_forged");
+  assert.deepEqual([forged.status, forged.data.error.code], [400, "bad_signature"]);
+  assert.equal(await balanceMicro(token), 0);
+
+  const settled = await webhook("checkout.session.async_payment_succeeded", session("paid"));
+  assert.deepEqual([settled.status, settled.data.credited], [200, true]);
+  assert.equal(await balanceMicro(token), 20_000_000, "US$20 credited on confirmation");
+  const duplicate = await webhook("checkout.session.async_payment_succeeded", session("paid"));
+  assert.deepEqual([duplicate.data.credited, duplicate.data.duplicate], [false, true]);
+  assert.equal(await balanceMicro(token), 20_000_000, "duplicate delivery credits once");
+
+  const refunded = await webhook("charge.refunded", {
+    id: `ch_test_${run}`, payment_intent: `pi_test_${run}`, amount: 9900, amount_refunded: 9900,
+    metadata: { spyglass_payment_id: made.data.payment_id },
+  });
+  assert.equal(refunded.data.debited_micro, 20_000_000);
+  assert.equal(await balanceMicro(token), 0, "full refund reverses the credit");
+  const history = (await call("/v1/balance", { token })).data.history;
+  assert.ok(history.some((row) => row.kind === "payment" && row.amount === 20_000_000));
+  assert.ok(history.some((row) => row.kind === "payment_refund" && row.amount === -20_000_000));
 });

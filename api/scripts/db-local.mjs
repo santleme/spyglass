@@ -51,3 +51,13 @@ if (!ledgerColumns[0]?.results?.some((column) => column.name === "unit")) d1("--
 if (!jobColumns[0]?.results?.some((column) => column.name === "progress")) d1("--file", "migrations/0006_job_progress.sql");
 if (!jobColumns[0]?.results?.some((column) => column.name === "queued_at_ms")) d1("--file", "migrations/0007_job_timings.sql");
 if (!jobColumns[0]?.results?.some((column) => column.name === "dispatched_at_ms")) d1("--file", "migrations/0008_job_dispatch.sql");
+// 0011: Stripe payments table. schema.sql already creates it on a fresh
+// database; this upgrades a local database from before billing existed.
+const paymentsTable = JSON.parse(d1("--command", "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'payments'", "--json"));
+if (!paymentsTable[0]?.results?.length) d1("--file", "migrations/0011_stripe_payments.sql");
+// 0012: webhook event dedupe + reversal claim. The ALTER is not
+// idempotent, so gate on the column; fresh databases already carry
+// both from schema.sql.
+const paymentColumns = JSON.parse(d1("--command", "PRAGMA table_info(payments)", "--json"));
+if (!paymentColumns[0]?.results?.some((column) => column.name === "reversal_claim"))
+  d1("--file", "migrations/0012_stripe_events.sql");

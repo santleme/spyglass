@@ -1,6 +1,7 @@
 /** spyglass API v1: auth, balance, jobs, temporary files. The GPU is only reached from here. */
 
 import { verifyConcepts } from "./verify.js";
+import { BillingFail, createCheckout, handleStripeWebhook, reconcilePayments } from "./billing.js";
 import { PRICING, dollars, dollarsCeil, dollarsFloor, imagesMicro, usd, videoFramesMicro } from "./pricing.js";
 import favicon from "../../src/app/favicon.ico";
 import iconSvg from "../../src/app/icon.svg";
@@ -29,6 +30,11 @@ export interface Env {
   RESULT_FILE_RATE_LIMIT?: string;
   DEVICE_POLL_RATE_LIMIT?: string;
   INCLUDED_DISCOVER_PER_DAY?: string; // anti-abuse cap, default LIMITS.includedDiscoverPerDay
+  STRIPE_SECRET_KEY?: string; // top-up checkout; unset = billing_not_configured, rest of the API unaffected
+  STRIPE_WEBHOOK_SECRET?: string; // signing secret of the Stripe webhook endpoint
+  STRIPE_API_BASE_URL?: string; // test seam only; production leaves unset
+  BILLING_SUCCESS_URL?: string; // where Checkout returns after payment
+  BILLING_CANCEL_URL?: string;
 }
 
 // The one canonical API host. Invite links are always minted here, never on
@@ -1320,6 +1326,21 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
   if (path === "/" && method === "GET") return Response.json({ service: "spyglass API", version: "v1", docs: `${SITE}/docs.md`, skill: `${SITE}/skill.md` });
   if (path === "/robots.txt") return new Response("User-agent: *\nDisallow: /\n");
 
+  // Stripe webhook: public by necessity, authorized by the endpoint
+  // signing secret over the raw body (see billing.ts). Balance is
+  // credited here and only here, when a payment confirms.
+  if (path === "/v1/billing/stripe/webhook" && method === "POST") {
+    await rateLimit(env, `stripe-webhook:${ip}`, LIMITS.perMinute);
+    const raw = await request.text();
+    if (raw.length > 262_144) throw new Fail(400, "bad_json", "Webhook body too large.");
+    try {
+      return Response.json(await handleStripeWebhook(env, raw, request.headers.get("stripe-signature")));
+    } catch (error) {
+      if (error instanceof BillingFail) throw new Fail(error.status, error.code, error.message);
+      throw error;
+    }
+  }
+
   // Device login: the CLI gets a code, the person approves it in the browser with their invite code.
   if (path === "/v1/auth/device" && method === "POST") {
     await rateLimit(env, `device:${ip}`, 10);
@@ -1442,7 +1463,8 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
     return done.meta.changes ? page("<p>Device authorized. Return to your terminal.</p>") : page("<p>This login expired. Run <code>spyglass login</code> again.</p>", 400);
   }
 
-  // Beta administration: create users and grant free balance. There is no payment yet.
+  // Beta administration: create users and grant free balance. Paid
+  // top-ups go through Stripe Checkout above; grants stay admin-only.
   if (path.startsWith("/v1/admin/") && method === "POST") {
     if (!env.ADMIN_SECRET || !await secretEqual(bearer(request), env.ADMIN_SECRET)) throw new Fail(401, "not_authenticated", "Admin only.");
     const input = await body<{ email?: string | null; user_id?: string; balance_usd?: number; credits?: number; ref: string; existing_account?: boolean }>(request);
@@ -1640,6 +1662,18 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
     const history = await env.DB.prepare("SELECT kind, amount, units, ref, at, unit FROM ledger WHERE user_id = ? AND unit = 'micro_usd' ORDER BY id DESC LIMIT 20").bind(me.id).all();
     const balanceMicro = await balance(env, me.id);
     return Response.json({ balance_micro: balanceMicro, balance_usd: usd(balanceMicro), unit: "micro_usd", pricing: PRICING, history: history.results });
+  }
+  // Top-up checkout: returns a hosted Stripe Checkout URL for the one
+  // balance package (Pix in BRL, card in USD). Opening the checkout
+  // credits nothing; the webhook credits when the payment confirms.
+  if (path === "/v1/billing/checkout" && method === "POST") {
+    const input = await body<{ payment_method?: string }>(request);
+    try {
+      return Response.json(await createCheckout(env, me, input));
+    } catch (error) {
+      if (error instanceof BillingFail) throw new Fail(error.status, error.code, error.message);
+      throw error;
+    }
   }
   if (path === "/v1/estimates" && method === "POST") {
     const input = await body<Parameters<typeof plan>[0]>(request);
@@ -2179,6 +2213,14 @@ export default {
     // nothing recorded about what it reached. Oldest first, a hundred per tick,
     // so a backlog drains steadily instead of failing repeatedly.
     for (const job of stuck.results) await attempt("reconcile", job.id, () => reconcile(env, job));
+    // Stripe top-ups whose webhook never landed: settle stale
+    // pending/awaiting payments against Stripe through the same
+    // idempotent credit path. No-op until the Stripe secrets exist.
+    await attempt("billing-reconcile", "-", async () => {
+      const result = await reconcilePayments(env);
+      if (result.credited || result.failed || result.errors)
+        console.log("billing reconcile:", JSON.stringify(result));
+    });
     const stranded = await env.DB.prepare("SELECT DISTINCT m.job_id AS id FROM multipart_uploads m JOIN jobs j ON j.id = m.job_id WHERE j.state IN ('completed','failed','cancelled') OR (j.state IN ('uploading','processing') AND j.updated_at < ?) OR (j.state = 'queued' AND j.updated_at < CASE WHEN json_extract(j.config, '$.kind') = 'discover' THEN ? ELSE ? END) LIMIT 100")
       .bind(now() - STUCK, now() - DISCOVER_QUEUE_LIMIT, now() - ANNOTATE_QUEUE_LIMIT).all<{ id: string }>();
     // Retry aborts without deleting a completed job's retained results just because one abort failed.

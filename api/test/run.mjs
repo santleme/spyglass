@@ -17,6 +17,11 @@ const fixtureVars = {
   DEVICE_POLL_RATE_LIMIT: "3",
   DAILY_UNIT_CAP: "2000",
   MONTHLY_UNIT_CAP: "20000",
+  // Stripe billing against the fake Stripe the integration tests run on
+  // port 8789 (see api.test.mjs). Test-mode-shaped keys, never real.
+  STRIPE_SECRET_KEY: "sk_test_fixture",
+  STRIPE_WEBHOOK_SECRET: secret(),
+  STRIPE_API_BASE_URL: "http://127.0.0.1:8789",
 };
 const fixtureDir = await mkdtemp(join(tmpdir(), "spyglass-api-test-"));
 const varsPath = join(fixtureDir, ".dev.vars");
@@ -57,10 +62,11 @@ try {
   ], { cwd: root, stdio: "inherit" });
   await waitForWorker();
 
-  testsProcess = spawn(process.execPath, ["--test", "test/api.test.mjs", "test/verify.test.mjs", "test/money.test.mjs", "test/migration.test.mjs"], {
+  testsProcess = spawn(process.execPath, ["--test", "test/api.test.mjs", "test/verify.test.mjs", "test/money.test.mjs", "test/migration.test.mjs", "test/billing.test.mjs"], {
     cwd: root, stdio: "inherit", env: {
       ...process.env,
       TEST_ADMIN_SECRET: fixtureVars.ADMIN_SECRET,
+      TEST_STRIPE_WEBHOOK_SECRET: fixtureVars.STRIPE_WEBHOOK_SECRET,
       TEST_DEVICE_POLL_RATE_LIMIT: fixtureVars.DEVICE_POLL_RATE_LIMIT,
       TEST_RESULT_FILE_RATE_LIMIT: fixtureVars.RESULT_FILE_RATE_LIMIT,
     },

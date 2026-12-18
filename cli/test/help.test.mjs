@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 
 const CLI = fileURLToPath(new URL("../dist/index.js", import.meta.url));
 const COMMANDS = ["join", "estimate", "discover", "annotate", "jobs", "status", "evidence", "download", "cancel",
-  "balance", "limits", "whoami", "login", "logout", "doctor"];
+  "balance", "topup", "limits", "whoami", "login", "logout", "doctor"];
 
 const home = mkdtempSync(join(tmpdir(), "spyglass-help-"));
 after(() => rmSync(home, { recursive: true, force: true }));
