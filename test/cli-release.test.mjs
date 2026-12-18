@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { nextVersion, planRelease } from "../scripts/cli-release.mjs";
+import { nextVersion, planRelease, protectedMain } from "../scripts/cli-release.mjs";
 
 test("CLI release plans follow package changes and recover a partial publish", async (t) => {
   const previous = process.cwd();
@@ -116,4 +116,79 @@ test("pre-1.0 versions use a minor bump for features and a major bump for breaki
   assert.equal(nextVersion("0.4.2", "patch"), "0.4.3");
   assert.equal(nextVersion("0.4.2", "minor"), "0.5.0");
   assert.equal(nextVersion("0.4.2", "major"), "1.0.0");
+});
+
+test("protectedMain verifies the ruleset, or the merged source when rules are unavailable", async () => {
+  const source = "1bf5f8e789f504819b3d9c067493b5bde26bb95d";
+  const branch = { protected: true, commit: { sha: source } };
+  const rules = [{ type: "pull_request" }, { type: "required_status_checks" }, { type: "non_fast_forward" }];
+  const upgrade403 = new Error(
+    "GitHub rules/branches/main?per_page=100: HTTP 403: " +
+    "Upgrade to GitHub Pro or make this repository public to enable this feature.");
+  const checks = (conclusion = "success") => ({
+    check_runs: [
+      "Landing page", "API and local integration tests", "CLI build and tests", "Python engine tests",
+    ].map((name, id) => ({ id, name, status: "completed", conclusion })),
+  });
+  const fake = (overrides = {}) => async (path) => {
+    if (path in overrides) {
+      const value = overrides[path];
+      if (value instanceof Error) throw value;
+      return value;
+    }
+    if (path === "branches/main") return branch;
+    if (path.startsWith("rules/branches/")) return rules;
+    if (path.startsWith(`commits/${source}/pulls`)) {
+      return [{ merged_at: "2026-12-18T21:51:55Z", base: { ref: "main" } }];
+    }
+    if (path.startsWith(`commits/${source}/check-runs`)) return checks();
+    throw new Error(`unexpected GitHub path ${path}`);
+  };
+
+  // Public/Pro path: the ruleset itself is verified, unchanged.
+  assert.equal(await protectedMain(source, fake()), branch);
+  await assert.rejects(
+    protectedMain(source, fake({ "rules/branches/main?per_page=100": rules.slice(0, 2) })),
+    /Enable a main branch ruleset/);
+
+  // Private free-plan path: rules endpoint 403s and the branch reports
+  // unprotected, so the merged source and its checks carry the proof.
+  const privateBranch = { protected: false, commit: { sha: source } };
+  const privateRepo = (overrides = {}) => fake({
+    "branches/main": privateBranch,
+    "rules/branches/main?per_page=100": upgrade403,
+    ...overrides,
+  });
+  assert.equal(await protectedMain(source, privateRepo()), privateBranch);
+
+  // A direct push has no merged pull request: refuse.
+  await assert.rejects(
+    protectedMain(source, privateRepo({ [`commits/${source}/pulls?per_page=100`]: [] })),
+    /did not arrive through a pull request/);
+  // An unmerged or non-main pull request does not count either.
+  await assert.rejects(
+    protectedMain(source, privateRepo({
+      [`commits/${source}/pulls?per_page=100`]: [{ merged_at: null, base: { ref: "main" } }],
+    })),
+    /did not arrive through a pull request/);
+
+  // Missing or red required checks refuse, naming the check.
+  await assert.rejects(
+    protectedMain(source, privateRepo({
+      [`commits/${source}/check-runs?per_page=100`]: checks("failure"),
+    })),
+    /required checks are not green.*Landing page/);
+  const partial = checks();
+  partial.check_runs = partial.check_runs.slice(0, 3);
+  await assert.rejects(
+    protectedMain(source, privateRepo({ [`commits/${source}/check-runs?per_page=100`]: partial })),
+    /Python engine tests/);
+
+  // Any other 403 fails closed instead of degrading.
+  await assert.rejects(
+    protectedMain(source, fake({
+      "rules/branches/main?per_page=100": new Error(
+        "GitHub rules/branches/main?per_page=100: HTTP 403: API rate limit exceeded"),
+    })),
+    /rate limit/);
 });
