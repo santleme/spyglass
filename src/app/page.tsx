@@ -42,7 +42,7 @@ const LD = {
     {
       "@type": "SoftwareApplication", "@id": "https://spyglass.run/#software",
       name: "spyglass", url: "https://spyglass.run",
-      image: "https://spyglass.run/opengraph-image",
+      image: "https://spyglass.run/og-image.png",
       applicationCategory: "DeveloperApplication", operatingSystem: "Linux, macOS, Windows",
       description: "Turn any video into a labeled computer vision dataset. spyglass discovers the objects, then labels them. Built for AI agents. Private beta.",
       publisher: { "@id": "https://spyglass.run/#organization" },

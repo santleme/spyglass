@@ -14,8 +14,8 @@ export const metadata: Metadata = {
   title: "spyglass",
   description: "Turn images and video into labeled datasets by naming what to find. Boxes and masks in COCO and YOLO, from the command line. Private beta.",
   alternates: { canonical: "/", types: { "text/markdown": "/index.md" } },
-  openGraph: { title: "spyglass: let your agent see more", description: "Turn any video into a labeled dataset. Discovery included. Built for AI agents.", url: "/", siteName: "spyglass", type: "website", images: [{ url: "/opengraph-image", width: 1200, height: 630, alt: "spyglass: turn any video into a labeled dataset" }] },
-  twitter: { card: "summary_large_image", title: "spyglass: let your agent see more", description: "Turn any video into a labeled dataset. Discovery included. Built for AI agents.", images: ["/opengraph-image"] },
+  openGraph: { title: "spyglass: let your agent see more", description: "Turn any video into a labeled dataset. Discovery included. Built for AI agents.", url: "/", siteName: "spyglass", type: "website", images: [{ url: "/og-image.png", width: 1200, height: 630, alt: "spyglass: turn any video into a labeled dataset" }] },
+  twitter: { card: "summary_large_image", title: "spyglass: let your agent see more", description: "Turn any video into a labeled dataset. Discovery included. Built for AI agents.", images: ["/og-image.png"] },
 };
 
 export const viewport: Viewport = { themeColor: "#3F3DA1" };
