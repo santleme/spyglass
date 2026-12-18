@@ -120,10 +120,12 @@ class Bench:
             captured = []
             original = self.model._detections
 
-            def recording(class_id, probs, boxes, masks, width, height, score_digits=4):
-                captured.append([round(float(p), 6) for p in probs.float().cpu()])
+            def recording(class_id, probs, boxes, masks, width, height, score_digits=4,
+                      presence=None):
+                combined = probs * presence if presence is not None else probs
+                captured.append([round(float(p), 6) for p in combined.float().cpu()])
                 return original(class_id, probs, boxes, masks, width, height,
-                                score_digits)
+                                score_digits, presence=presence)
 
             self.model._detections = recording
             try:

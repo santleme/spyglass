@@ -195,10 +195,12 @@ class Bench:
         captured = []
         original = self.model._detections
 
-        def recording(class_id, probs, boxes, masks, width, height, score_digits=4):
-            captured.append([round(float(p), 6) for p in probs.float().cpu()])
+        def recording(class_id, probs, boxes, masks, width, height, score_digits=4,
+                      presence=None):
+            combined = probs * presence if presence is not None else probs
+            captured.append([round(float(p), 6) for p in combined.float().cpu()])
             return original(class_id, probs, boxes, masks, width, height,
-                                score_digits)
+                                score_digits, presence=presence)
 
         self.model._detections = recording
         try:
@@ -354,11 +356,13 @@ class Bench:
                 captured = []
                 original = self.model._detections
 
-                def recording(class_id, probs, boxes, masks, width, height, score_digits=4):
+                def recording(class_id, probs, boxes, masks, width, height, score_digits=4,
+                              presence=None):
+                    combined = probs * presence if presence is not None else probs
                     captured.append([round(float(p), 6)
-                                     for p in probs.float().cpu()])
+                                     for p in combined.float().cpu()])
                     return original(class_id, probs, boxes, masks, width, height,
-                                score_digits)
+                                score_digits, presence=presence)
 
                 self.model._detections = recording
                 try:
@@ -382,14 +386,14 @@ class Bench:
                                 output = self.model._forward_grounding(
                                     backbone_out=inputs, find_input=find_stage,
                                     geometric_prompt=dummy, find_target=None)
-                                probs = (output["pred_logits"].sigmoid()
-                                         * output["presence_logit_dec"].sigmoid()
-                                         .unsqueeze(1)).squeeze(-1)
+                                localization = output["pred_logits"].sigmoid().squeeze(-1)
+                                presence = output["presence_logit_dec"].sigmoid().squeeze(-1)
                                 for index in range(len(group)):
                                     self.model._detections(
-                                        start + index, probs[index],
+                                        start + index, localization[index],
                                         output["pred_boxes"][index],
-                                        output["pred_masks"][index], width, height)
+                                        output["pred_masks"][index], width, height,
+                                        presence=presence[index])
                 finally:
                     self.model._detections = original
                 return captured

@@ -318,11 +318,13 @@ class Bench:
         scores, detections, latencies = [], [], []
         original = self.model._detections
 
-        def recording(class_id, probs, boxes, masks, width, height, score_digits=4):
+        def recording(class_id, probs, boxes, masks, width, height, score_digits=4,
+                      presence=None):
             if capture:
-                scores.append([round(float(p), 6) for p in probs.float().cpu()])
+                combined = probs * presence if presence is not None else probs
+                scores.append([round(float(p), 6) for p in combined.float().cpu()])
             return original(class_id, probs, boxes, masks, width, height,
-                                score_digits)
+                                score_digits, presence=presence)
 
         self.model._detections = recording
         selective = SelectiveScoring(self.model, torch) if use_selective else None

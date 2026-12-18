@@ -308,24 +308,42 @@ class Sam3:
             self._find_stages[count] = (find_stage, dummy)
         return self._find_stages[count]
 
-    def _detections(self, class_id, probs, boxes, masks, width, height, score_digits=4):
+    def _detections(self, class_id, probs, boxes, masks, width, height, score_digits=4,
+                    presence=None):
         """One concept's slice of a grounding output -> detection dicts.
 
         Shared by the serial and batched paths, so the A/B measures the head
         and nothing else. probs/boxes/masks are (queries,), (queries, 4),
         (queries, h, w) for this concept only.
+
+        probs is the per-query localization score (sigmoid of pred_logits)
+        and presence the per-concept concept-presence score (sigmoid of
+        presence_logit_dec, a scalar tensor): the keep rule and the legacy
+        `score` use their product, exactly as before, while the two factors
+        and the unrounded product ride along as telemetry so score-vs-error
+        analysis can tell a weak localization from a weak presence.
+        presence=None is the legacy combined-probs call (bench harnesses
+        that captured combined scores): the factors are then unknown and
+        exported as None, never fabricated.
         """
-        keep = probs > self.processor.confidence_threshold
+        combined = probs * presence if presence is not None else probs
+        keep = combined > self.processor.confidence_threshold
         boxes = self._box_ops.box_cxcywh_to_xyxy(boxes[keep]) * \
             self.torch.tensor([width, height, width, height], device=self.device)[None, :]
         masks = self._interpolate(masks[keep].unsqueeze(1), (height, width),
                                   mode="bilinear", align_corners=False).sigmoid() > 0.5
+        presence_value = float(presence.float()) if presence is not None else None
         return [{"class_id": class_id,
                  "score": round(float(score.float()), score_digits)
                  if score_digits is not None else float(score.float()),
+                 "localization_score": float(local.float())
+                 if presence is not None else None,
+                 "concept_presence_score": presence_value,
+                 "combined_score": float(score.float()),
                  "box": [round(float(v), 2) for v in box.float()],
                  "mask": mask[0].cpu().numpy()}
-                for box, score, mask in zip(boxes, probs[keep], masks, strict=True)]
+                for box, local, score, mask in zip(
+                    boxes, probs[keep], combined[keep], masks, strict=True)]
 
     def _ground(self, backbone_out, concepts, class_offset, width, height, score_digits=4):
         """One grounding pass for `concepts` (a chunk), detections in order."""
@@ -334,14 +352,14 @@ class Sam3:
         output = self._forward_grounding(backbone_out=backbone_out, find_input=find_stage,
                                          geometric_prompt=dummy, find_target=None)
         # (concepts, queries): presence is per concept, as in the serial path.
-        probs = (output["pred_logits"].sigmoid()
-                 * output["presence_logit_dec"].sigmoid().unsqueeze(1)).squeeze(-1)
+        localization = output["pred_logits"].sigmoid().squeeze(-1)
+        presence = output["presence_logit_dec"].sigmoid().squeeze(-1)
         detections = []
         for index in range(len(concepts)):
-            detections += self._detections(class_offset + index, probs[index],
+            detections += self._detections(class_offset + index, localization[index],
                                            output["pred_boxes"][index],
                                            output["pred_masks"][index], width, height,
-                                           score_digits)
+                                           score_digits, presence=presence[index])
         return detections
 
     def __call__(self, image, concepts, score_digits=4):
@@ -387,9 +405,10 @@ class Sam3:
                 backbone_out.update(self._language_outputs(concept))
                 output = self._forward_grounding(backbone_out=backbone_out, find_input=processor.find_stage,
                                                  geometric_prompt=self._dummy_prompt, find_target=None)
-                probs = (output["pred_logits"].sigmoid()
-                         * output["presence_logit_dec"].sigmoid().unsqueeze(1)).squeeze(-1)
-                detections += self._detections(class_id, probs[0], output["pred_boxes"][0],
+                localization = output["pred_logits"].sigmoid().squeeze(-1)
+                presence = output["presence_logit_dec"].sigmoid().squeeze(-1)
+                detections += self._detections(class_id, localization[0],
+                                               output["pred_boxes"][0],
                                                output["pred_masks"][0], width, height,
-                                               score_digits)
+                                               score_digits, presence=presence[0])
         return detections
