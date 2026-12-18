@@ -141,3 +141,33 @@ test("auth and network failures keep the standard CLI error contract", async () 
   assert.match(downDetail.error.message, /ECONNREFUSED/);
   assert.equal(downDetail.error.next, "spyglass doctor");
 });
+
+test("a checkout URL off checkout.stripe.com is refused, never printed", async () => {
+  // https alone is not enough: the payer must land on Stripe's hosted
+  // checkout, not on whatever host a bad API reply names.
+  const evil = createServer((req, res) => {
+    let raw = "";
+    req.on("data", (chunk) => { raw += chunk; });
+    req.on("end", () => {
+      const method = JSON.parse(raw).payment_method;
+      const url = method === "pix"
+        ? "https://evil.example/c/pay/cs_test_pix"
+        : "https://checkout.stripe.com.evil.example/c/pay/cs_test_card";
+      res.writeHead(200, { "content-type": "application/json" })
+        .end(JSON.stringify({ ...checkout(method), checkout_url: url }));
+    });
+  });
+  await new Promise((resolve) => evil.listen(0, "127.0.0.1", resolve));
+  try {
+    for (const flag of ["--pix", "--card"]) {
+      const result = await run(["--api", `http://127.0.0.1:${evil.address().port}`, "topup", flag]);
+      assert.equal(result.code, 1, flag);
+      const detail = JSON.parse(result.stdout);
+      assert.equal(detail.error.code, "stripe_unavailable");
+      assert.ok(!result.stdout.includes("evil.example"),
+        "the hostile URL never reaches the payer");
+    }
+  } finally {
+    evil.close();
+  }
+});

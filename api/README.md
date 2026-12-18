@@ -114,6 +114,7 @@ to their next key instead of re-creating paid work. Never-used keys create norma
 | `DEVICE_POLL_RATE_LIMIT` | var | no | Device-login polls per IP per minute, default 60 |
 | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | secret | no | Paid top-ups via Stripe Checkout (Pix BRL / card USD). Both unset: billing answers `503 billing_not_configured`, everything else works. See `STRIPE.md` |
 | `BILLING_SUCCESS_URL`, `BILLING_CANCEL_URL` | secret | no | Where Checkout returns the payer; defaults on spyglass.run |
+| `STRIPE_API_BASE_URL` | var | no | Test seam only: a bare loopback origin for a fake Stripe. Unset means api.stripe.com; any non-loopback value makes billing refuse as misconfigured |
 
 Locally, secrets go in `.dev.vars`; in production, `wrangler secret put <name>`.
 
@@ -140,10 +141,12 @@ Locally, secrets go in `.dev.vars`; in production, `wrangler secret put <name>`.
 
 ## Not done yet
 
-- Payments (Stripe): top-up checkout + webhook are implemented (see `STRIPE.md`) but stay
-  `billing_not_configured` until the founders open the Stripe account and set the secrets;
-  free balance is still only granted by the admin. No CLI command or landing page sells yet —
-  `POST /v1/billing/checkout` is the only surface.
+- Payments (Stripe): top-up checkout + webhook are implemented (see `STRIPE.md`) and the CLI
+  sells through them (`spyglass topup --pix|--card`, which only mints the hosted checkout URL),
+  but both stay `billing_not_configured` until the founders open the Stripe account and set
+  the secrets; until then free balance is still only granted by the admin and no landing page
+  sells. Checkout creation is capped at 10 sessions per account per rolling hour
+  (`429 rate_limited` past that).
 - Accounts are invite-link based; there is no self sign-up or email verification. A link stays valid until a new one is made.
 - A job that fails is free for the user, although the GPU may already have run.
 - Finished job metadata and result files are purged after about 24 hours; a minimal idempotency

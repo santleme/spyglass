@@ -33,7 +33,8 @@ export interface BillingEnv {
   DB: D1Database;
   STRIPE_SECRET_KEY?: string;
   STRIPE_WEBHOOK_SECRET?: string;
-  /** Test seam only; production leaves this unset (api.stripe.com). */
+  /** Test seam only; production leaves this unset (api.stripe.com).
+   *  When set it must be a loopback origin — see stripeBase(). */
   STRIPE_API_BASE_URL?: string;
   BILLING_SUCCESS_URL?: string;
   BILLING_CANCEL_URL?: string;
@@ -41,8 +42,27 @@ export interface BillingEnv {
 
 /** Structured billing error; index.ts maps it onto the API error shape. */
 export class BillingFail extends Error {
-  constructor(public status: number, public code: string, message: string) { super(message); }
+  constructor(public status: number, public code: string, message: string,
+    public detail: { retry_after_seconds?: number; headers?: Record<string, string> } = {}) {
+    super(message);
+  }
 }
+
+/**
+ * The Stripe API version this integration is written and tested against.
+ * Sent as the Stripe-Version header on every request so an account-default
+ * upgrade in the dashboard can never silently change request/response
+ * shapes under us; the webhook endpoint must be pinned to the same
+ * version at creation (api/STRIPE.md). Bump deliberately, with the
+ * sandbox pass, never by drift. (Current version per Stripe's versioning
+ * docs, checked 2026-12-18.)
+ */
+export const STRIPE_API_VERSION = "2026-11-18.endive";
+
+/** Checkout sessions one account may mint per rolling hour. A payer needs
+ *  one; ten leaves room for abandoned Pix/card switches and retries while
+ *  bounding session spam against Stripe and the payments table. */
+export const CHECKOUT_SESSIONS_PER_HOUR = 10;
 
 export type PaymentMethod = "pix" | "card";
 
@@ -94,19 +114,55 @@ export async function createCheckout(
   fetchFn: typeof fetch = fetch,
 ) {
   if (!env.STRIPE_SECRET_KEY?.trim()) throw notConfigured();
+  // The published schema is additionalProperties:false, and the server
+  // holds the same line (as it does for {class, prompt} objects): an
+  // agent that sends amount/currency/package fields is working from a
+  // wrong model of this endpoint and must hear so, not be silently
+  // charged the package price.
+  const fields = (input && typeof input === "object" && !Array.isArray(input))
+    ? Object.keys(input) : [];
   const method = (input as { payment_method?: unknown } | null)?.payment_method;
-  if (method !== "pix" && method !== "card")
-    throw new BillingFail(400, "bad_billing_method", 'Send {"payment_method": "pix"} or {"payment_method": "card"}.');
+  if (fields.some((field) => field !== "payment_method") ||
+      (method !== "pix" && method !== "card"))
+    throw new BillingFail(400, "bad_billing_method",
+      'Send exactly {"payment_method": "pix"} or {"payment_method": "card"}; no other fields.');
   const amountMinor = method === "pix" ? TOPUP_PACKAGE.pix_amount_minor : TOPUP_PACKAGE.card_amount_minor;
   const currency = method === "pix" ? TOPUP_PACKAGE.pix_currency : TOPUP_PACKAGE.card_currency;
+  // Validate everything configuration-shaped BEFORE the payment row
+  // exists: a bad return URL or a non-loopback API base must refuse
+  // cleanly, never leave an orphan pending row behind.
+  const successUrl = returnUrl(env.BILLING_SUCCESS_URL, "https://spyglass.run/?billing=success");
+  const cancelUrl = returnUrl(env.BILLING_CANCEL_URL, "https://spyglass.run/?billing=cancelled");
+  const base = stripeBase(env);
   const id = paymentId();
   const at = now();
-  await env.DB.prepare(
+  // The hourly cap is enforced inside the insert itself, so concurrent
+  // requests cannot both slip past a count-then-insert check: at most
+  // CHECKOUT_SESSIONS_PER_HOUR rows per account per rolling hour, and a
+  // refused checkout writes nothing and never reaches Stripe.
+  const inserted = await env.DB.prepare(
     `INSERT INTO payments (id, user_id, package_id, payment_method, amount_minor, currency,
        credit_micro, status, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`)
+     SELECT ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?
+     WHERE (SELECT COUNT(*) FROM payments WHERE user_id = ? AND created_at > ?) < ?`)
     .bind(id, me.id, TOPUP_PACKAGE.package_id, method, amountMinor, currency,
-      TOPUP_PACKAGE.credit_micro, at, at).run();
+      TOPUP_PACKAGE.credit_micro, at, at,
+      me.id, at - 3600, CHECKOUT_SESSIONS_PER_HOUR).run();
+  if ((inserted.meta.changes ?? 0) === 0) {
+    const oldest = await env.DB.prepare(
+      "SELECT MIN(created_at) AS first_at FROM payments WHERE user_id = ? AND created_at > ?")
+      .bind(me.id, at - 3600).first<{ first_at: number | null }>();
+    const retryAfter = Math.min(3600, Math.max(1, (oldest?.first_at ?? at) + 3600 - at));
+    throw new BillingFail(429, "rate_limited",
+      `Too many checkouts: at most ${CHECKOUT_SESSIONS_PER_HOUR} per hour per account. ` +
+      "Reuse an open checkout or wait; no charge was made.",
+      { retry_after_seconds: retryAfter, headers: {
+        "retry-after": String(retryAfter),
+        "ratelimit-limit": String(CHECKOUT_SESSIONS_PER_HOUR),
+        "ratelimit-remaining": "0",
+        "ratelimit-reset": String(retryAfter),
+      } });
+  }
 
   const metadata: Record<string, string> = {
     spyglass_payment_id: id,
@@ -117,8 +173,8 @@ export async function createCheckout(
   const form = new URLSearchParams({
     mode: "payment",
     client_reference_id: id,
-    success_url: returnUrl(env.BILLING_SUCCESS_URL, "https://spyglass.run/?billing=success"),
-    cancel_url: returnUrl(env.BILLING_CANCEL_URL, "https://spyglass.run/?billing=cancelled"),
+    success_url: successUrl,
+    cancel_url: cancelUrl,
     "payment_method_types[0]": method,
     "line_items[0][quantity]": "1",
     "line_items[0][price_data][currency]": currency,
@@ -133,7 +189,6 @@ export async function createCheckout(
   }
   if (me.email) form.set("customer_email", me.email);
 
-  const base = stripeBase(env);
   let response: Response;
   try {
     response = await fetchFn(`${base}/v1/checkout/sessions`, {
@@ -143,6 +198,7 @@ export async function createCheckout(
         authorization: `Bearer ${env.STRIPE_SECRET_KEY.trim()}`,
         "content-type": "application/x-www-form-urlencoded",
         "idempotency-key": id,
+        "stripe-version": STRIPE_API_VERSION,
       },
       body: form.toString(),
     });
@@ -162,8 +218,22 @@ export async function createCheckout(
     await markStatus(env, id, "checkout_failed");
     throw new BillingFail(502, "stripe_unavailable", "The payment provider refused the checkout. No charge was made; try again.");
   }
-  await env.DB.prepare("UPDATE payments SET stripe_session_id = ?, updated_at = ? WHERE id = ?")
-    .bind(session.id, now(), id).run();
+  try {
+    const recorded = await env.DB.prepare(
+      "UPDATE payments SET stripe_session_id = ?, updated_at = ? WHERE id = ?")
+      .bind(session.id, now(), id).run();
+    if ((recorded.meta.changes ?? 0) === 0) throw new Error("payment row missing");
+  } catch (error) {
+    // Stripe minted a session we failed to record. The payer never sees
+    // its URL (we answer 502), it expires unpaid, and if it were somehow
+    // paid the webhook still settles it from the session metadata — but
+    // the local row must say checkout_failed, never sit pending and
+    // silent where reconciliation cannot tell it from a live checkout.
+    console.error("Stripe session created but not recorded:", String(error));
+    await markStatus(env, id, "checkout_failed");
+    throw new BillingFail(502, "stripe_unavailable",
+      "The checkout could not be recorded. No charge was made; try again.");
+  }
   return {
     payment_id: id,
     checkout_url: session.url,
@@ -253,8 +323,29 @@ async function findPayment(env: BillingEnv, object: StripeObject): Promise<Payme
   return null;
 }
 
-const stripeBase = (env: BillingEnv) =>
-  (env.STRIPE_API_BASE_URL?.trim() || "https://api.stripe.com").replace(/\/$/, "");
+/**
+ * Where Stripe API calls go. Unset means api.stripe.com, always. The
+ * override exists only so tests can point at a fake Stripe on this
+ * machine, so it is locked to a bare loopback origin: a stray or hostile
+ * STRIPE_API_BASE_URL in production can never redirect the secret key
+ * (sent as the Authorization header) to another host. Anything else is
+ * a misconfiguration and billing refuses, exactly like a bad return URL.
+ */
+function stripeBase(env: BillingEnv): string {
+  const configured = env.STRIPE_API_BASE_URL?.trim();
+  if (!configured) return "https://api.stripe.com";
+  let url: URL;
+  try { url = new URL(configured); }
+  catch {
+    throw new BillingFail(503, "billing_not_configured", "Payments are misconfigured. No charge was made.");
+  }
+  if ((url.protocol !== "http:" && url.protocol !== "https:") ||
+      !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) ||
+      url.username || url.password || url.search || url.hash ||
+      (url.pathname !== "" && url.pathname !== "/"))
+    throw new BillingFail(503, "billing_not_configured", "Payments are misconfigured. No charge was made.");
+  return url.origin;
+}
 
 /** GET one Stripe object; provider failures throw a retryable 500. */
 async function stripeGet(env: BillingEnv, path: string, fetchFn: typeof fetch): Promise<StripeObject> {
@@ -262,7 +353,8 @@ async function stripeGet(env: BillingEnv, path: string, fetchFn: typeof fetch): 
   try {
     response = await fetchFn(`${stripeBase(env)}${path}`, {
       signal: AbortSignal.timeout(15_000),
-      headers: { authorization: `Bearer ${env.STRIPE_SECRET_KEY?.trim()}` },
+      headers: { authorization: `Bearer ${env.STRIPE_SECRET_KEY?.trim()}`,
+        "stripe-version": STRIPE_API_VERSION },
     });
   } catch (error) {
     console.error("Stripe lookup request failed:", String(error));

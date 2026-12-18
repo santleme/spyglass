@@ -809,10 +809,14 @@ program.command("topup")
     if (Boolean(o.pix) === Boolean(o.card))
       throw new CliError("Choose how to pay: spyglass topup --pix (Pix, BRL) or spyglass topup --card (card, USD).", 2, "bad_input");
     const data = await json<Checkout>("/v1/billing/checkout", { payment_method: o.pix ? "pix" : "card" });
-    // The URL is handed to a payer, so a reply without a usable https
-    // checkout is a provider failure, never something to print as success.
+    // The URL is handed to a payer, so a reply without a usable checkout
+    // is a provider failure, never something to print as success. The
+    // host is pinned to Stripe's hosted checkout: https alone would let
+    // a compromised or misconfigured API send the payer to any page
+    // that asks for their card.
     if (typeof data?.checkout_url !== "string" || !URL.canParse(data.checkout_url)
-      || new URL(data.checkout_url).protocol !== "https:")
+      || new URL(data.checkout_url).protocol !== "https:"
+      || new URL(data.checkout_url).hostname !== "checkout.stripe.com")
       throw new CliError("The payment provider returned no usable checkout URL. No charge was made; try again.", 1, "stripe_unavailable");
     print(data, [
       `Top up ${dollars(data.credit_micro)} of balance for ${charged(data.amount_minor, data.currency)} (${o.pix ? "Pix" : "card"}).`,
