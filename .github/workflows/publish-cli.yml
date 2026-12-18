@@ -60,9 +60,11 @@ jobs:
     timeout-minutes: 15
     environment: npm-production
     permissions:
+      checks: read
       contents: write
       deployments: read
       id-token: write
+      pull-requests: read
     steps:
       - uses: actions/checkout@v4
         with:

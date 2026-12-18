@@ -115,7 +115,10 @@ async function github(path) {
     signal: AbortSignal.timeout(30_000),
   });
   if (response.status === 404) return null;
-  if (!response.ok) throw new Error(`GitHub ${path}: HTTP ${response.status}`);
+  if (!response.ok) {
+    const detail = await response.json().catch(() => null);
+    throw new Error(`GitHub ${path}: HTTP ${response.status}${detail?.message ? `: ${detail.message}` : ""}`);
+  }
   return response.json();
 }
 
@@ -253,8 +256,54 @@ async function publishedVersion(plan) {
   throw new Error(`npm latest did not converge to ${plan.version}`);
 }
 
-async function protectedMain() {
-  const [branch, rules] = await Promise.all([github("branches/main"), github("rules/branches/main?per_page=100")]);
+const requiredChecks = [
+  "Landing page", "API and local integration tests", "CLI build and tests", "Python engine tests",
+];
+
+// Branch rulesets are unavailable to a private repository on the free
+// plan: the rules endpoint answers 403 "Upgrade to GitHub Pro or make
+// this repository public" and the branch reports protected: false, even
+// though the ruleset still exists. In that one case, verify the release
+// source itself instead of the ruleset: it must have arrived through a
+// pull request merged into main, with every required CI check green on
+// that exact commit. The planner already anchors the source to the last
+// published gitHead by ancestry, so a rewritten main cannot publish.
+// Any other 403 (rate limit, token scope) still fails closed.
+async function verifyMergedSource(source, fetchGithub) {
+  if (!shaPattern.test(source ?? "")) {
+    throw new Error("Branch rules are unavailable and the release source is not a commit SHA");
+  }
+  const pulls = await fetchGithub(`commits/${source}/pulls?per_page=100`);
+  if (!pulls?.some((pull) => pull.merged_at && pull.base?.ref === "main")) {
+    throw new Error(
+      `Branch rules are unavailable for this repository plan and ${source} did not arrive ` +
+      "through a pull request merged into main; refusing to publish");
+  }
+  const runs = (await fetchGithub(`commits/${source}/check-runs?per_page=100`))?.check_runs ?? [];
+  const failing = requiredChecks.filter((name) => {
+    const latest = runs.filter((run) => run.name === name).sort((a, b) => b.id - a.id)[0];
+    return latest?.status !== "completed" || latest?.conclusion !== "success";
+  });
+  if (failing.length) {
+    throw new Error(
+      `Branch rules are unavailable for this repository plan and required checks are not green ` +
+      `on ${source}: ${failing.join(", ")}`);
+  }
+  console.log(
+    "Branch rules unavailable on this repository plan; verified merged pull request " +
+    `and required CI checks on ${source} instead`);
+}
+
+export async function protectedMain(source, fetchGithub = github) {
+  const branch = await fetchGithub("branches/main");
+  let rules;
+  try {
+    rules = await fetchGithub("rules/branches/main?per_page=100");
+  } catch (error) {
+    if (!/HTTP 403: Upgrade to GitHub Pro or make this repository public/.test(error.message)) throw error;
+    await verifyMergedSource(source, fetchGithub);
+    return branch;
+  }
   // Two-founder team: PRs are opened by the owner's account (agents push
   // with it), so a required second approval is pure friction. Protection
   // that matters here: PR required, status checks required, no force push.
@@ -268,7 +317,7 @@ async function protectedMain() {
 }
 
 async function publish(plan, output) {
-  await protectedMain();
+  await protectedMain(plan.source);
   if (!isAncestor(plan.source, git("rev-parse", "HEAD"))) throw new Error("Release source is outside protected main");
   if (plan.mode === "publish") {
     const tarball = join(output, plan.file);
@@ -276,7 +325,7 @@ async function publish(plan, output) {
     if (integrity !== plan.integrity) throw new Error("Release tarball has changed since the build");
     if (!(await registryMetadata()).versions[plan.version]) {
       const apiReady = await waitForApi(plan.source);
-      const current = await protectedMain();
+      const current = await protectedMain(plan.source);
       if (!apiReady || current.commit.sha !== plan.source) {
         console.log("main advanced before npm publish; its successful CI will plan the release.");
         return;
