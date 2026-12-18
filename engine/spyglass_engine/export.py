@@ -339,5 +339,50 @@ def coco(classes, records):
     return out
 
 
+SCORE_FIELDS = ("localization_score", "concept_presence_score", "combined_score")
+
+
+def mask_telemetry(detection, width, height):
+    """Per-annotation score factors + mask geometry for the manifest.
+
+    Additive telemetry only: COCO/YOLO bytes do not change, and the
+    manifest object i still describes annotation/label i. Score factors
+    are copied unrounded when the predictor supplied them (None from a
+    legacy combined-only call stays None -- unknown, not invented; a
+    predictor that supplies no factors at all omits the keys, keeping
+    its manifest byte-identical). Geometry is measured from the exact
+    delivered mask: real pixel area, fill ratio of the mask's own
+    bounding box, 8-connected component count, and IoU between the
+    predicted box (clipped to the image, as exported) and the
+    mask-derived box -- the signals that separate a confident solid
+    instance from a fragmented or box/mask-disagreeing one.
+    """
+    telemetry = {field: detection[field] for field in SCORE_FIELDS
+                 if field in detection}
+    mask = detection["mask"].astype(np.uint8)
+    area = int(mask.sum())
+    telemetry["mask_area_px"] = area
+    if not area:
+        telemetry.update({"mask_bbox_xyxy": None, "mask_bbox_ratio": 0.0,
+                          "connected_components": 0, "box_mask_bbox_iou": 0.0})
+        return telemetry
+    x0, y0, box_w, box_h = cv2.boundingRect(mask)
+    mask_box = [x0, y0, x0 + box_w, y0 + box_h]
+    crop = mask[y0:y0 + box_h, x0:x0 + box_w]
+    components, _ = cv2.connectedComponents(crop, connectivity=8)
+    px0, py0, px1, py1 = clip_box(detection["box"], width, height)
+    inter_w = max(0.0, min(px1, mask_box[2]) - max(px0, mask_box[0]))
+    inter_h = max(0.0, min(py1, mask_box[3]) - max(py0, mask_box[1]))
+    intersection = inter_w * inter_h
+    union = ((px1 - px0) * (py1 - py0) + box_w * box_h - intersection)
+    telemetry.update({
+        "mask_bbox_xyxy": mask_box,
+        "mask_bbox_ratio": area / (box_w * box_h),
+        "connected_components": int(components - 1),
+        "box_mask_bbox_iou": intersection / union if union > 0 else 0.0,
+    })
+    return telemetry
+
+
 def write_json(path, value):
     path.write_text(json.dumps(value, indent=2, ensure_ascii=False) + "\n")

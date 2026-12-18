@@ -205,9 +205,10 @@ def test_https_url_upgrades_coco_http():
 
 
 def test_bench_recording_wrappers_accept_score_digits():
-    # The model passes score_digits as a seventh positional argument on
-    # both serial and batched paths; every bench capture wrapper must
-    # accept and forward it or the first captured image crashes.
+    # The model passes score_digits as a seventh positional argument and
+    # presence as a keyword on both serial and batched paths; every bench
+    # capture wrapper must accept and forward both or the first captured
+    # image crashes.
     import ast
     engine = Path(__file__).resolve().parent.parent
     found = 0
@@ -219,7 +220,7 @@ def test_bench_recording_wrappers_accept_score_digits():
             if isinstance(node, ast.FunctionDef) and node.name == "recording":
                 found += 1
                 args = [a.arg for a in node.args.args]
-                assert args[-1] == "score_digits", (name, args)
+                assert args[-2:] == ["score_digits", "presence"], (name, args)
     assert found == 4
 
 

@@ -565,7 +565,9 @@ def annotate(inputs, concepts, output, predict, fmt="coco", max_frames=500, inte
             records.append((f"images/{name}.jpg", width, height, detections))
             entry = {"image": f"images/{name}.jpg", "source": source, "source_index": source_index,
                      "timestamp": timestamp, "width": width, "height": height,
-                     "objects": [{"class_id": d["class_id"], "score": d["score"], "box_xyxy": d["box"]}
+                     "objects": [{"class_id": d["class_id"], "score": d["score"],
+                                  "box_xyxy": d["box"],
+                                  **export.mask_telemetry(d, width, height)}
                                  for d in detections]}
             if dropped_here:
                 entry["dropped_detections"] = dropped_here

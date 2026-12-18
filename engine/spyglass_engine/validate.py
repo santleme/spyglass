@@ -285,6 +285,19 @@ def _manifest_images(output, manifest, classes, issues, count_beyond):
                 continue
             if "score" in obj and not (_is_number(obj["score"]) and 0 <= obj["score"] <= 1):
                 issues.error("invalid_score", f"{name}: score {obj['score']!r} is not a finite number in 0..1")
+            # Additive score/mask telemetry (optional for older datasets):
+            # when present it must be internally sane -- a factor outside
+            # 0..1 or a ratio above 1 is corruption, not a model opinion.
+            for field in ("localization_score", "concept_presence_score",
+                          "combined_score", "mask_bbox_ratio", "box_mask_bbox_iou"):
+                if field in obj and obj[field] is not None and not (
+                        _is_number(obj[field]) and 0 <= obj[field] <= 1):
+                    issues.error("invalid_telemetry",
+                                 f"{name}: {field} {obj[field]!r} is not a finite number in 0..1")
+            for field in ("mask_area_px", "connected_components"):
+                if field in obj and not (_is_int(obj[field]) and obj[field] >= 0):
+                    issues.error("invalid_telemetry",
+                                 f"{name}: {field} {obj[field]!r} is not a non-negative integer")
             box = obj.get("box_xyxy")
             if isinstance(box, list) and len(box) == 4 and all(_is_number(v) for v in box):
                 _check_box([box[0], box[1], box[2] - box[0], box[3] - box[1]], width, height,
