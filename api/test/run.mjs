@@ -17,6 +17,9 @@ const fixtureVars = {
   DEVICE_POLL_RATE_LIMIT: "3",
   DAILY_UNIT_CAP: "2000",
   MONTHLY_UNIT_CAP: "20000",
+  // Experimental Contrast enabled in the fixture so its contract is tested;
+  // production wrangler.toml ships it "0" (off) until pricing is decided.
+  CONTRAST_EXPERIMENTAL: "1",
 };
 const fixtureDir = await mkdtemp(join(tmpdir(), "spyglass-api-test-"));
 const varsPath = join(fixtureDir, ".dev.vars");

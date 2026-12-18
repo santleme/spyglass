@@ -899,7 +899,7 @@
             }
           }
         },
-        "description": "The request body or parameters are invalid. Codes include `bad_json`, `bad_files`, `file_too_large`, `job_too_large`, `bad_kind`, `bad_frames`, `bad_objects`, `bad_format`, `missing_key`, `bad_discovery_link`, `use_parts`, `size_mismatch`, `missing_upload_id`, `bad_parts` and `bad_path`."
+        "description": "The request body or parameters are invalid. Codes include `bad_json`, `bad_files`, `file_too_large`, `job_too_large`, `bad_kind`, `bad_frames`, `bad_objects`, `bad_format`, `bad_contrast`, `experimental_disabled`, `missing_key`, `bad_discovery_link`, `use_parts`, `size_mismatch`, `missing_upload_id`, `bad_parts` and `bad_path`."
       },
       "Conflict": {
         "content": {
@@ -1052,6 +1052,8 @@
                   "bad_frames",
                   "bad_objects",
                   "bad_format",
+                  "bad_contrast",
+                  "experimental_disabled",
                   "bad_path",
                   "missing_key",
                   "bad_discovery_link",
@@ -1218,6 +1220,10 @@
           "discovery_included": {
             "description": "With `discovery_id`: whether that discovery was included, so its fee is refunded when the annotate settles.",
             "type": "boolean"
+          },
+          "experimental_contrast": {
+            "description": "Present only when experimental Contrast was requested: its terms, including extra_cost_micro 0 (settles at the ordinary annotate price; Contrast pricing beyond the experimental phase is undecided).",
+            "type": "object"
           },
           "max_cost_micro": {
             "description": "Most this job can cost, in microdollars. Authorize at least this as `max_cost_micro` to create it.",
@@ -1789,6 +1795,26 @@
             "description": "Discovery fee to refund when this annotate job finishes, fixed when the job was accepted.",
             "type": "integer"
           },
+          "experimental_contrast": {
+            "description": "Present only when experimental Contrast was requested and accepted.",
+            "properties": {
+              "against": {
+                "description": "Frozen competitor set; omit it or send exactly this list.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "class": {
+                "const": "person",
+                "type": "string"
+              }
+            },
+            "required": [
+              "class"
+            ],
+            "type": "object"
+          },
           "format": {
             "enum": [
               "coco",
@@ -2063,6 +2089,26 @@
             "description": "Annotate only, instead of `files`: id of your completed discovery from the last 24 hours. The annotate reuses its stored inputs (no re-upload) and links it, so an included discovery's fee is refunded when this job finishes. One discovery backs one live or completed annotate job.",
             "pattern": "^job_\\w+$",
             "type": "string"
+          },
+          "experimental_contrast": {
+            "description": "Annotate only, experimental and off unless the operator enabled it (otherwise 400 `experimental_disabled`, nothing charged): Contrast investigation signals for `person` against the frozen competitors poster/statue/reflection/mannequin, delivered in report.json/manifest.json. Annotations are unchanged and never auto-excluded; a negative margin is a strong investigation flag, not a confirmed error. `person` must be among `objects`; other classes abstain (400 `bad_contrast`). No separate price is published: when enabled the job settles at the ordinary annotate price within `max_cost_micro`, and the estimate declares this.",
+            "properties": {
+              "against": {
+                "description": "Frozen competitor set; omit it or send exactly this list.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "class": {
+                "const": "person",
+                "type": "string"
+              }
+            },
+            "required": [
+              "class"
+            ],
+            "type": "object"
           },
           "files": {
             "items": {

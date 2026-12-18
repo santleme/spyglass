@@ -372,3 +372,26 @@ and the finding describes that shared directory. Other leakage needs investigati
 `area-mismatch` can occur because `area` is mask pixels rather than box area; verify it
 against the decoded segmentation mask before accepting it. Do not use an automatic split
 to turn one video's frames into train and validation and call the resulting metrics honest.
+
+## 7. Experimental: Contrast investigation signals for `person`
+
+Opt-in per annotate job, off unless the server operator enabled it:
+`spyglass annotate <input> --objects "person,..." --experimental-contrast person --max-cost <cap> --output ./dataset`
+(estimate accepts the same flag and declares its terms; there is no separate
+published price — when enabled the job settles at the ordinary annotate price
+within your cap, and when disabled the server refuses with
+`experimental_disabled` and charges nothing). Contrast scores each delivered
+`person` annotation against the frozen competitors
+poster/statue/reflection/mannequin and reports the margin
+`score(person) - max(score(competitor))` in `report.json`/`manifest.json`
+(`experimental_contrast`, plus a separable `contrast` block per person object
+in the manifest: original score, margin, winning competitor, and each
+competitor's matched/filtered/unmatched/not_evaluated state — unmatched is
+censored below the 0.02 measurement threshold, not a measured zero).
+Annotations are never modified, removed or relabelled. A negative margin is a
+strong investigation flag (in validation it only ever marked representation
+errors like posters/mannequins, never a real person), not a confirmed error:
+adjudicate visually before excluding anything, and never auto-delete from
+margin alone — most errors keep a positive margin, so `no_suspects` is not
+proof of cleanliness and `abstained` means nothing could be evaluated.
+Validated for `person` only; other classes abstain.

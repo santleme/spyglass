@@ -40,4 +40,7 @@ GLOBAL_DAILY_UNIT_CAP = "50000"
 GLOBAL_MONTHLY_UNIT_CAP = "500000"
 RESULT_FILE_RATE_LIMIT = "5000"
 DEVICE_POLL_RATE_LIMIT = "60"
+# Experimental Contrast (person investigation signals): "1" enables, anything
+# else refuses requests. Default off until pricing is decided.
+CONTRAST_EXPERIMENTAL = "0"
 # Secrets, never here: ADMIN_SECRET, RUNNER_SECRET, RUNNER_URL, DISCOVER_URL (in .dev.vars locally)

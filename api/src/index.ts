@@ -29,6 +29,7 @@ export interface Env {
   RESULT_FILE_RATE_LIMIT?: string;
   DEVICE_POLL_RATE_LIMIT?: string;
   INCLUDED_DISCOVER_PER_DAY?: string; // anti-abuse cap, default LIMITS.includedDiscoverPerDay
+  CONTRAST_EXPERIMENTAL?: string; // "1" enables experimental Contrast (person); unset = off, requests refused
 }
 
 // The one canonical API host. Invite links are always minted here, never on
@@ -97,7 +98,7 @@ type FileSpec = { name: string; size: number };
  *  prompt the calling agent chose for it. The class is what the dataset
  *  carries; the prompt is only what the model is asked to find. */
 type ObjectSpec = string | { class: string; prompt: string };
-type Config = { kind: "annotate" | "discover"; objects: ObjectSpec[]; format: string; frames: number; dedup: number | null; interval: number | null; included?: boolean; images?: number; included_discovery_job?: string; discovery_refund_micro?: number; asset_job?: string };
+type Config = { kind: "annotate" | "discover"; objects: ObjectSpec[]; format: string; frames: number; dedup: number | null; interval: number | null; included?: boolean; images?: number; included_discovery_job?: string; discovery_refund_micro?: number; asset_job?: string; experimental_contrast?: { class: "person"; against: string[] } };
 type Job = { id: string; user_id: string; state: string; config: string; files: string; reserved: number; used: number | null; unit: string; error: string | null; report: string | null; progress: string | null; callback_hash: string | null; created_at: number; updated_at: number; purged_at: number | null; queued_at_ms: number | null; dispatched_at_ms: number | null; processing_at_ms: number | null; finished_at_ms: number | null };
 
 /** Optional structured recovery detail on an error. Additive only: the
@@ -376,7 +377,16 @@ function normalizeObjects(input: unknown): ObjectSpec[] {
  * read; `costMicro` is the money. Charging is per produced frame/image
  * (see pricing.ts), displayed to customers as US$0.10/min at 1 FPS.
  */
-function plan(input: { kind?: string; files?: FileSpec[]; objects?: unknown[]; format?: string; frames?: number; dedup?: number | null; interval?: number | null; included?: boolean; included_discovery_job?: string; discovery_id?: string }) {
+const CONTRAST_COMPETITORS = ["poster", "statue", "reflection", "mannequin"];
+/** Experimental Contrast is opt-in per job and off unless the operator sets
+ *  CONTRAST_EXPERIMENTAL=1: pricing for the extra competitor pass is an
+ *  authority decision that has not been made, so until it is, the feature
+ *  cannot be bought by accident and no price is published for it. When
+ *  enabled it settles at the ordinary annotate price (server is the price
+ *  authority; the estimate declares this explicitly). */
+const contrastEnabled = (env: Env) => env.CONTRAST_EXPERIMENTAL?.trim() === "1";
+
+function plan(input: { kind?: string; files?: FileSpec[]; objects?: unknown[]; format?: string; frames?: number; dedup?: number | null; interval?: number | null; included?: boolean; included_discovery_job?: string; discovery_id?: string; experimental_contrast?: unknown }, contrastAllowed = false) {
   const files = input.files ?? [];
   if (!Array.isArray(files) || !files.length || files.length > LIMITS.files) throw new Fail(400, "bad_files", `Send 1 to ${LIMITS.files} files.`);
   for (const f of files) {
@@ -387,6 +397,8 @@ function plan(input: { kind?: string; files?: FileSpec[]; objects?: unknown[]; f
   if (files.reduce((sum, f) => sum + f.size, 0) > LIMITS.jobBytes) throw new Fail(400, "job_too_large", `At most ${LIMITS.jobBytes} bytes per job.`);
   const kind = input.kind ?? "annotate";
   if (kind !== "annotate" && kind !== "discover") throw new Fail(400, "bad_kind", "kind must be annotate or discover.");
+  if (kind === "discover" && input.experimental_contrast !== undefined)
+    throw new Fail(400, "bad_contrast", "experimental_contrast applies to annotate jobs, not discover.");
   if (kind === "discover") {
     const requested = input.frames ?? LIMITS.discoverFrames;
     if (!Number.isInteger(requested) || requested < 1 || requested > LIMITS.discoverFrames)
@@ -407,6 +419,24 @@ function plan(input: { kind?: string; files?: FileSpec[]; objects?: unknown[]; f
       breakdown: { video_frames: 0, images: 0, sampled_frames: frames, discovery_micro: costMicro } };
   }
   const objects = normalizeObjects(input.objects);
+  let experimentalContrast: Config["experimental_contrast"];
+  if (input.experimental_contrast !== undefined) {
+    if (!contrastAllowed)
+      throw new Fail(400, "experimental_disabled",
+        "Experimental Contrast is not enabled on this API yet; nothing was charged. Annotate without it, or ask the operator to enable CONTRAST_EXPERIMENTAL.");
+    const raw = typeof input.experimental_contrast === "string"
+      ? { class: input.experimental_contrast } : input.experimental_contrast;
+    const spec = (raw ?? {}) as { class?: unknown; against?: unknown };
+    const classes = objects.map((o) => (typeof o === "string" ? o : o.class));
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)
+        || Object.keys(raw).some((k) => k !== "class" && k !== "against")
+        || spec.class !== "person" || !classes.includes("person")
+        || (spec.against !== undefined
+            && JSON.stringify(spec.against) !== JSON.stringify(CONTRAST_COMPETITORS)))
+      throw new Fail(400, "bad_contrast",
+        `experimental_contrast is validated only as {class: "person"} against ${CONTRAST_COMPETITORS.join(", ")}, with "person" among the annotated classes; other classes abstain.`);
+    experimentalContrast = { class: "person", against: [...CONTRAST_COMPETITORS] };
+  }
   const format = input.format ?? "coco";
   if (!FORMATS.includes(format)) throw new Fail(400, "bad_format", `Format must be one of ${FORMATS.join(", ")}.`);
   const frames = input.frames ?? 100;
@@ -419,6 +449,7 @@ function plan(input: { kind?: string; files?: FileSpec[]; objects?: unknown[]; f
   if (units > LIMITS.frames) throw new Fail(400, "bad_frames", `At most ${LIMITS.frames} images per job.`);
   const videoFrames = units - images;
   const config: Config = { kind, objects, format, frames: units, dedup: positive(input.dedup), interval: positive(input.interval), images,
+    ...(experimentalContrast ? { experimental_contrast: experimentalContrast } : {}),
     ...(typeof input.included_discovery_job === "string" && /^job_\w+$/.test(input.included_discovery_job)
       ? { included_discovery_job: input.included_discovery_job } : {}) };
   const costMicro = videoFramesMicro(videoFrames) + imagesMicro(images);
@@ -1646,7 +1677,7 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
     const discovery = await resolveDiscovery(env, me.id, input);
     const { config, costMicro, breakdown } = plan(discovery
       ? { ...input, files: discovery.files, included_discovery_job: discovery.linked.id }
-      : input);
+      : input, contrastEnabled(env));
     if (discovery) config.asset_job = discovery.linked.id;
     const available = await balance(env, me.id);
     // Budget transparency: final cost, the amount taken upfront, the
@@ -1699,6 +1730,11 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
     return Response.json({ max_cost_micro: costMicro, max_cost_usd: usd(costMicro),
       balance_micro: available, balance_usd: usd(available), affordable: available >= costMicro,
       pricing: PRICING, breakdown, config, budget,
+      ...(config.experimental_contrast ? { experimental_contrast: {
+        ...config.experimental_contrast, experimental: true,
+        extra_cost_micro: 0,
+        note: "Experimental investigation signal only; annotations unchanged, never auto-excluded. No separate price: this job settles at the ordinary annotate price above, within your authorized maximum. Pricing for Contrast beyond the experimental phase is undecided.",
+      } } : {}),
       ...(discovery ? { discovery_id: discovery.linked.id,
         discovery_included: discovery.linkedConfig.included === true } : {}) });
   }
@@ -1727,7 +1763,7 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
     const discovery = await resolveDiscovery(env, me.id, input);
     const { files, config, units, costMicro } = plan(discovery
       ? { ...input, files: discovery.files, included_discovery_job: discovery.linked.id }
-      : input);
+      : input, contrastEnabled(env));
     if (discovery) config.asset_job = discovery.linked.id;
     if (config.included_discovery_job) {
       const linked = discovery?.linked ?? await env.DB.prepare("SELECT * FROM jobs WHERE id = ? AND user_id = ?")

@@ -231,6 +231,7 @@ type Job = { progress?: JobSnapshot["progress"]; id: string; state: string; rese
   config?: { objects?: (string | { class: string; prompt: string })[]; frames?: number } & Record<string, unknown>;
   report: { images: number; objects: number; failures: unknown[]; kind?: string; sampled_frames?: number; caption_failed?: number; near_duplicates_removed?: number; preview?: string | null; concepts?: Concept[]; classes_without_annotations?: string[]; images_without_detections?: string[];
     sampling?: Sampling;
+    experimental_contrast?: { verdict: string; suspects?: unknown[] };
     split?: { status: string; evaluation_ready: boolean; recommended_strategy?: string; group_key?: string; source_count?: number; sources?: { source_index: number; source: string; images: number }[] };
     timings?: Timings } | null };
 
@@ -515,11 +516,14 @@ const dollarsFloor = (micro: number) => centsText(centsBelow(micro), micro);
 const balanceFor = (balance: number, cost: number) => (balance < cost ? dollarsFloor : dollars)(balance);
 /** The user's own --max-cost: exact (2 to 6 decimals), so it is never inflated. */
 const authorized = (micro: number) => `$${(micro / 1_000_000).toFixed(6).replace(/(\.\d{2,}?)0+$/, "$1")}`;
-type Options = { expectFiles?: string; objects: string; prompt?: string[]; format: string; frames: number; dedup?: number; interval?: number; maxCost?: number; output: string; wait: boolean; discoverFrames: number; discoveryId?: string };
+type Options = { expectFiles?: string; objects: string; prompt?: string[]; format: string; frames: number; dedup?: number; interval?: number; maxCost?: number; output: string; wait: boolean; discoverFrames: number; discoveryId?: string; experimentalContrast?: string };
 const fileSpecs = (files: Awaited<ReturnType<typeof collect>>) => files.map(({ name, size }) => ({ name, size }));
+const contrastSetting = (o: Options) =>
+  o.experimentalContrast ? { experimental_contrast: { class: o.experimentalContrast } } : {};
 const settings = (files: Awaited<ReturnType<typeof collect>>, o: Options, objects: ReturnType<typeof objectSpecs> = objectSpecs(o)) => ({
   files: fileSpecs(files), objects,
   format: o.format, frames: o.frames, dedup: o.dedup ?? null, interval: o.interval ?? null,
+  ...contrastSetting(o),
 });
 const discoverSettings = (files: Awaited<ReturnType<typeof collect>>, frames: number, included = false) =>
   ({ kind: "discover", files: fileSpecs(files), frames, included });
@@ -532,7 +536,20 @@ const discoverySettings = (o: Options, objects: ReturnType<typeof objectSpecs> =
   discovery_id: o.discoveryId,
   objects,
   format: o.format, frames: o.frames, dedup: o.dedup ?? null, interval: o.interval ?? null,
+  ...contrastSetting(o),
 });
+/** Experimental Contrast: validated for person only. The server is the
+ *  authority on whether it is enabled and what it costs (estimate declares
+ *  it); this only refuses combinations that can never mean anything. */
+function checkContrast(o: Options) {
+  if (!o.experimentalContrast) return;
+  if (o.experimentalContrast !== "person")
+    throw new CliError("--experimental-contrast is validated only for person; other classes abstain.", 2, "bad_input");
+  if (o.objects.trim() === "auto")
+    throw new CliError("--experimental-contrast cannot combine with --objects auto: name person explicitly (discover first, then annotate --discovery-id).", 2, "bad_input");
+  if (!o.objects.split(",").map((n) => n.trim()).includes("person"))
+    throw new CliError('--experimental-contrast person needs "person" among --objects.', 2, "bad_input");
+}
 function checkDiscoveryInput(input: string | undefined, o: Options) {
   if (!o.discoveryId) {
     if (!input) throw new CliError("Give an input, or --discovery-id <job> to reuse a completed discovery.", 2, "bad_input");
@@ -799,7 +816,8 @@ const annotation = (command: Command) => command
   .option("--discover-frames <n>", "Only with --objects auto. Discovery is included, up to 20 sampled frames.", integer, 20)
   .option("--expect-files <path>", "JSON approved file list [{name,size,mtime}] (estimate prints it as approved_files); refuse if the input no longer resolves to exactly that set")
   .option("--interval <seconds>", "time between video frames", number)
-  .option("--dedup <difference>", "drop near-identical video frames, e.g. 2", number);
+  .option("--dedup <difference>", "drop near-identical video frames, e.g. 2", number)
+  .option("--experimental-contrast <class>", "experimental: Contrast investigation signals for person (poster/statue/reflection/mannequin margins in report.json/manifest.json; annotations unchanged, never auto-excluded; server decides availability and price — estimate declares it)");
 
 /** Create (or resume) a job, upload, start. The same key always resumes the same
  *  job, so re-running a command never bills twice; a failed attempt is numbered
@@ -890,6 +908,7 @@ async function resumableJob(key: string): Promise<Job | null> {
 
 annotation(program.command("estimate")).action(async (input, o: Options) => {
   checkObjects(o.objects, o.prompt);
+    checkContrast(o);
   checkDiscoveryInput(input, o);
   if (o.discoveryId) {
     const data = await estimate(discoverySettings(o));
@@ -1066,6 +1085,12 @@ async function datasetSummary(done: Job, output: string, o: Options, started: nu
     ...(summary.preview ? [`Preview: ${summary.preview}`] : []),
     ...(done.report!.split?.evaluation_ready === false
       ? ["Unsplit dataset. Split by source before evaluation."] : []),
+    ...(done.report!.experimental_contrast
+      ? [`Experimental Contrast (person): ${done.report!.experimental_contrast.verdict}` +
+         (done.report!.experimental_contrast.suspects?.length
+           ? ` — ${done.report!.experimental_contrast.suspects.length} negative-margin suspect(s) to investigate in report.json; annotations unchanged.`
+           : " — see report.json; annotations unchanged.")]
+      : []),
     ...((done.report!.classes_without_annotations?.length)
       ? [`Warning: no annotations for: ${done.report!.classes_without_annotations.join(", ")}`] : []),
     ...((done.report!.images_without_detections?.length)
@@ -1087,6 +1112,7 @@ annotation(program.command("annotate"))
     const started = Date.now();
     requireCapWhenNonInteractive(o.maxCost); // before any download
     checkObjects(o.objects, o.prompt);
+    checkContrast(o);
     checkDiscoveryInput(input, o);
     await checkOutput(o.output);
     if (o.discoveryId) {

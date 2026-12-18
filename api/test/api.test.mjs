@@ -2764,3 +2764,35 @@ test("DELETE of a failed job without a report stays readable and idempotent", as
   assert.equal((await call(`/v1/jobs/${job.id}`, { method: "DELETE", token })).status, 200,
     "second delete is idempotent, not 404");
 });
+
+test("experimental Contrast: person-only, frozen competitors, ordinary annotate price", async () => {
+  const { token } = await account("contrast", 500);
+  const files = [{ name: "a.jpg", size: 3 }];
+  const plain = await call("/v1/estimates", { method: "POST", token,
+    json: { files, objects: ["person"], frames: 1 } });
+  assert.equal(plain.data.experimental_contrast, undefined);
+  assert.equal(plain.data.config.experimental_contrast, undefined);
+
+  const est = await call("/v1/estimates", { method: "POST", token,
+    json: { files, objects: ["person", "car"], frames: 1,
+            experimental_contrast: { class: "person" } } });
+  assert.equal(est.status, 200, JSON.stringify(est.data));
+  assert.equal(est.data.max_cost_micro, plain.data.max_cost_micro,
+    "no separate Contrast price: ordinary annotate price");
+  assert.deepEqual(est.data.config.experimental_contrast,
+    { class: "person", against: ["poster", "statue", "reflection", "mannequin"] });
+  assert.equal(est.data.experimental_contrast.extra_cost_micro, 0);
+  assert.match(est.data.experimental_contrast.note, /never auto-excluded/);
+
+  for (const json of [
+    { files, objects: ["car"], frames: 1, experimental_contrast: { class: "car" } },
+    { files, objects: ["car"], frames: 1, experimental_contrast: { class: "person" } },
+    { files, objects: ["person"], frames: 1,
+      experimental_contrast: { class: "person", against: ["poster"] } },
+    { files, kind: "discover", frames: 1, experimental_contrast: { class: "person" } },
+  ]) {
+    const res = await call("/v1/estimates", { method: "POST", token, json });
+    assert.equal(res.status, 400, JSON.stringify(json));
+    assert.equal(res.data.error.code, "bad_contrast");
+  }
+});

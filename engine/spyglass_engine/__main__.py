@@ -22,7 +22,9 @@ def main():
 
     try:
         report = annotate(args.inputs, args.objects.split(","), args.output, Sam3(), args.format,
-                          args.frames, args.interval, args.dedup)
+                          args.frames, args.interval, args.dedup,
+                          contrast=({"class": args.experimental_contrast}
+                                    if args.experimental_contrast else None))
     except InputError as error:
         print(json.dumps({"error": str(error)}), file=sys.stdout)
         return 2

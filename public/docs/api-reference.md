@@ -73,6 +73,8 @@ Example body:
 
 Each entry in `objects` is a class name, or `{"class": "pcb", "prompt": "green board with electronic components and copper traces"}`: one optional detection prompt per class (at most 200 characters and 30 model tokens — the text encoder truncates beyond that, so longer prompts are rejected before inference), chosen by the caller. Effective prompts must be distinct across classes. The class is what the dataset carries; the prompt is only what the model is asked to find, and it is recorded in the manifest and report. Omitting `prompt` uses the class name, exactly as a plain string does, at the same price.
 
+Experimental Contrast: an annotate estimate/job may carry `experimental_contrast: {"class": "person"}` (person must be among `objects`; competitors are frozen to poster/statue/reflection/mannequin). It is off unless the operator enabled it — otherwise `400 experimental_disabled`, nothing charged — and has no separate published price: when enabled the job settles at the ordinary annotate price within `max_cost_micro`, which the estimate declares (`experimental_contrast.extra_cost_micro: 0`). Signals land in the dataset's `report.json`/`manifest.json`; annotations are unchanged and never auto-excluded, and a negative margin is an investigation flag, not a confirmed error.
+
 ### Jobs
 
 | Method and path | Does |

@@ -417,7 +417,8 @@ def _split_state(entries):
 
 
 def annotate(inputs, concepts, output, predict, fmt="coco", max_frames=500, interval=None, dedup=None, selection=None,
-             prefetch=None, on_progress=None, first_inference_expected=None, on_first_inference=None):
+             prefetch=None, on_progress=None, first_inference_expected=None, on_first_inference=None,
+             contrast=None):
     """predict(image, concepts) -> detections. Returns the report.
 
     on_progress(stage, processed, total, failed), when given, is told how far the job
@@ -450,6 +451,11 @@ def annotate(inputs, concepts, output, predict, fmt="coco", max_frames=500, inte
     started = time.monotonic()
     specs = clean_object_specs(concepts)
     concepts = [spec["class"] for spec in specs]
+    # Experimental Contrast (contrast.py): validated for person only, opt-in
+    # per job, describes delivered annotations and never modifies them.
+    from .contrast import clean_contrast_spec
+
+    contrast_spec = clean_contrast_spec(contrast, concepts)
     prompts = [spec["prompt"] for spec in specs]
     if fmt not in export.FORMATS:
         raise frames.InputError(f"format must be one of {', '.join(export.FORMATS)}")
@@ -465,7 +471,7 @@ def annotate(inputs, concepts, output, predict, fmt="coco", max_frames=500, inte
     # surfaces cleanly as InputError rather than failing every frame.
     validate_prompts = getattr(predict, "validate_prompts", None)
     if validate_prompts is not None:
-        validate_prompts(prompts)
+        validate_prompts(prompts + (contrast_spec["against"] if contrast_spec else []))
 
     # Callers that need to inspect/transform selected frames (e.g. remote inference) can pass
     # the same selection through, avoiding a second video probe and decode pass.
@@ -504,6 +510,9 @@ def annotate(inputs, concepts, output, predict, fmt="coco", max_frames=500, inte
         total, frames_failed = len(selected), 0
         notify("labeling", 0, total, 0)
         counts = dict.fromkeys(concepts, 0)
+        contrast_signals = []  # (image, signal) per delivered person annotation
+        contrast_frames_evaluated = 0
+        contrast_seconds = 0.0
         inference_seconds = 0.0
         first_predict_seconds = None
         prepared_input = bool(getattr(predict, "prepared_input", False))
@@ -562,12 +571,44 @@ def annotate(inputs, concepts, output, predict, fmt="coco", max_frames=500, inte
                 if conversion is not None:
                     export.merge_polygon_conversion(polygon_conversion, conversion)
                 (output / "labels" / f"{name}.txt").write_text("".join(line + "\n" for line in lines))
+            # Experimental Contrast runs on the final delivered detections
+            # (post-sanitization, post-YOLO filtering) so every signal maps
+            # to an annotation in the dataset. It only describes: a failed
+            # or unavailable competitor pass marks the frame not_evaluated
+            # and the job delivers exactly the dataset it would have
+            # delivered without Contrast.
+            frame_signals = {}
+            if contrast_spec:
+                from .contrast import annotation_signal
+
+                person_id = concepts.index(contrast_spec["class"])
+                people = [d for d in detections if d["class_id"] == person_id]
+                if people:
+                    competitor_detections = None
+                    contrast_pass = getattr(predict, "contrast", None)
+                    if contrast_pass is not None:
+                        contrast_started = time.monotonic()
+                        try:
+                            competitor_detections = contrast_pass(
+                                model_input if prepared_input else image,
+                                contrast_spec["against"])
+                            contrast_frames_evaluated += 1
+                        except Exception:
+                            competitor_detections = None
+                        finally:
+                            contrast_seconds += time.monotonic() - contrast_started
+                    for d in people:
+                        signal = annotation_signal(d, competitor_detections)
+                        frame_signals[id(d)] = signal
+                        contrast_signals.append((f"images/{name}.jpg", signal))
             records.append((f"images/{name}.jpg", width, height, detections))
             entry = {"image": f"images/{name}.jpg", "source": source, "source_index": source_index,
                      "timestamp": timestamp, "width": width, "height": height,
                      "objects": [{"class_id": d["class_id"], "score": d["score"],
                                   "box_xyxy": d["box"],
-                                  **export.mask_telemetry(d, width, height, fmt)}
+                                  **export.mask_telemetry(d, width, height, fmt),
+                                  **({"contrast": frame_signals[id(d)]}
+                                     if id(d) in frame_signals else {})}
                                  for d in detections]}
             if dropped_here:
                 entry["dropped_detections"] = dropped_here
@@ -620,8 +661,16 @@ def annotate(inputs, concepts, output, predict, fmt="coco", max_frames=500, inte
         "consolidation": "single_prompt_per_class",
     }} if any(spec["prompt_source"] == "explicit" for spec in specs) else {})
     sanitization = sanitizer.report_block(sanitize_seconds)
+    contrast_field = {}
+    if contrast_spec:
+        from .contrast import summarize as contrast_summarize
+
+        contrast_field = {"experimental_contrast": contrast_summarize(
+            contrast_signals, frames_total=len(records),
+            frames_evaluated=contrast_frames_evaluated, seconds=contrast_seconds)}
     export.write_json(output / "manifest.json", {
         "classes": concepts, "format": fmt, "model": info, **strategy_field, **detection,
+        **contrast_field,
         "sanitization": sanitization,
         **({"polygon_conversion": polygon_conversion} if polygon_conversion is not None else {}),
         "split": split_state,
@@ -647,6 +696,7 @@ def annotate(inputs, concepts, output, predict, fmt="coco", max_frames=500, inte
     produced_video = sum(1 for e in entries if e["source"].lower().endswith(video_exts))
     report = {
         "timings": timings,
+        **contrast_field,
         **strategy_field,
         **sampling_field,
         **detection,
