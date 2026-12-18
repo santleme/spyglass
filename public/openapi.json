@@ -154,6 +154,56 @@
         ]
       }
     },
+    "/v1/billing/checkout": {
+      "post": {
+        "operationId": "createBillingCheckout",
+        "summary": "Open a Stripe Checkout to top up the balance",
+        "description": "Returns a hosted Stripe Checkout URL for the one prepaid balance package (US$20 of balance; Pix in BRL, card in USD). Opening the checkout credits nothing: the balance is credited when the payment confirms, which for Pix is asynchronous. Send the payer to checkout_url. Answers 503 billing_not_configured while payments are not enabled on the deployment.",
+        "tags": [
+          "Account"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BillingCheckoutRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Checkout created; send the payer to checkout_url. Nothing is credited yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BillingCheckout"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        }
+      }
+    },
     "/v1/estimates": {
       "post": {
         "description": "Validates and prices the same plan body job creation accepts. Uploads nothing and reserves nothing; the returned `max_cost_micro` is the amount to authorize as `max_cost_micro` when creating the job.",
@@ -899,7 +949,7 @@
             }
           }
         },
-        "description": "The request body or parameters are invalid. Codes include `bad_json`, `bad_files`, `file_too_large`, `job_too_large`, `bad_kind`, `bad_frames`, `bad_objects`, `bad_format`, `missing_key`, `bad_discovery_link`, `use_parts`, `size_mismatch`, `missing_upload_id`, `bad_parts` and `bad_path`."
+        "description": "The request body or parameters are invalid. Codes include `bad_json`, `bad_billing_method`, `bad_files`, `file_too_large`, `job_too_large`, `bad_kind`, `bad_frames`, `bad_objects`, `bad_format`, `missing_key`, `bad_discovery_link`, `use_parts`, `size_mismatch`, `missing_upload_id`, `bad_parts` and `bad_path`."
       },
       "Conflict": {
         "content": {
@@ -1000,6 +1050,26 @@
           }
         },
         "description": "Missing, unknown or revoked bearer token (`not_authenticated`)."
+      },
+      "BadGateway": {
+        "description": "The payment provider could not be reached or refused the checkout (`stripe_unavailable`). No charge was made; retry.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "ServiceUnavailable": {
+        "description": "Payments are not configured on this deployment (`billing_not_configured`). No charge was made.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
       }
     },
     "schemas": {
@@ -1074,7 +1144,10 @@
                   "upgrade_required",
                   "rate_limited",
                   "limit_reached",
-                  "internal"
+                  "internal",
+                  "bad_billing_method",
+                  "stripe_unavailable",
+                  "billing_not_configured"
                 ],
                 "type": "string"
               },
@@ -2292,6 +2365,78 @@
           "etag"
         ],
         "type": "object"
+      },
+      "BillingCheckoutRequest": {
+        "type": "object",
+        "required": [
+          "payment_method"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "payment_method": {
+            "type": "string",
+            "enum": [
+              "pix",
+              "card"
+            ],
+            "description": "pix charges in BRL (Brazilian payers); card charges in USD. Both buy the same balance package."
+          }
+        }
+      },
+      "BillingCheckout": {
+        "type": "object",
+        "required": [
+          "payment_id",
+          "checkout_url",
+          "package_id",
+          "payment_method",
+          "amount_minor",
+          "currency",
+          "credit_micro",
+          "credit_usd"
+        ],
+        "properties": {
+          "payment_id": {
+            "type": "string",
+            "description": "Local payment id; also the checkout client reference."
+          },
+          "checkout_url": {
+            "type": "string",
+            "format": "uri",
+            "description": "Hosted Stripe Checkout page to send the payer to."
+          },
+          "package_id": {
+            "type": "string"
+          },
+          "payment_method": {
+            "type": "string",
+            "enum": [
+              "pix",
+              "card"
+            ]
+          },
+          "amount_minor": {
+            "type": "integer",
+            "description": "Amount charged, in the currency minor unit (centavos for BRL, cents for USD)."
+          },
+          "currency": {
+            "type": "string",
+            "enum": [
+              "brl",
+              "usd"
+            ]
+          },
+          "credit_micro": {
+            "type": "integer",
+            "description": "Balance credited on payment confirmation, in microdollars."
+          },
+          "credit_usd": {
+            "type": "number"
+          },
+          "note": {
+            "type": "string"
+          }
+        }
       }
     }
   },

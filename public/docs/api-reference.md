@@ -58,6 +58,7 @@ spyglass balance
 | `POST /v1/auth/logout` | Revokes the current token. |
 | `GET /v1/me` | The account `user_id` and its email (`null` only on legacy accounts created without one). |
 | `GET /v1/balance` | The balance, its unit and recent ledger entries. |
+| `POST /v1/billing/checkout` | Body `{"payment_method": "pix" \| "card"}`. Returns a hosted Stripe Checkout URL for the prepaid balance package (Pix in BRL, card in USD). The balance lands when the payment confirms — asynchronously for Pix — not when the checkout opens. `503 billing_not_configured` while payments are not enabled. |
 
 ### Estimates
 

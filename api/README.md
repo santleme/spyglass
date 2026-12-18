@@ -79,6 +79,15 @@ minute by default (configurable with `DEVICE_POLL_RATE_LIMIT`). Result-file down
 separate 5,000-request per-user/minute limit (configurable with `RESULT_FILE_RATE_LIMIT`) so large
 datasets remain fetchable without leaving the endpoint unlimited.
 
+Paid top-ups: `POST /v1/billing/checkout {"payment_method": "pix" | "card"}` returns a hosted
+Stripe Checkout URL for the one balance package (`TOPUP_PACKAGE` in `src/pricing.ts`: US$20 of
+balance, Pix in BRL, card in USD). Opening the checkout credits nothing; the signature-verified
+`POST /v1/billing/stripe/webhook` credits the ledger when the payment confirms (Pix confirms
+asynchronously), and refunds/disputes debit through their own ledger rows. Repeated webhooks
+never credit twice. Without the Stripe secrets both endpoints answer
+`503 billing_not_configured`. Account setup, sandbox steps and the ListaMRR restricted key are
+in `STRIPE.md`.
+
 Job creation idempotency keys match exactly. Clients that number retries as `<64-hex>`, `<64-hex>-1`, … opt into
 sequence resolution with the `x-spyglass-resume-sequence: 1` header on `POST /v1/jobs` and the
 `GET /v1/jobs?request_key=` lookup; only then does a request whose earlier attempt was purged by retention resume
@@ -103,6 +112,8 @@ to their next key instead of re-creating paid work. Never-used keys create norma
 | `INCLUDED_DISCOVER_PER_DAY` | var | no | Included discoveries per account per rolling 24 hours; default 10 |
 | `RESULT_FILE_RATE_LIMIT` | var | no | Result-file requests per user per minute, default 5000 |
 | `DEVICE_POLL_RATE_LIMIT` | var | no | Device-login polls per IP per minute, default 60 |
+| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | secret | no | Paid top-ups via Stripe Checkout (Pix BRL / card USD). Both unset: billing answers `503 billing_not_configured`, everything else works. See `STRIPE.md` |
+| `BILLING_SUCCESS_URL`, `BILLING_CANCEL_URL` | secret | no | Where Checkout returns the payer; defaults on spyglass.run |
 
 Locally, secrets go in `.dev.vars`; in production, `wrangler secret put <name>`.
 
@@ -115,7 +126,8 @@ Locally, secrets go in `.dev.vars`; in production, `wrangler secret put <name>`.
    `users` with every row copied verbatim — runs only while `users.email` is still `NOT NULL`;
    0010 — email is the identity again: duplicate-email accounts merge into the oldest one
    (tokens/ledger/jobs/devices repointed, balances sum through the ledger) and a unique index
-   restores one account per email — runs only while that index is absent, and is idempotent).
+   restores one account per email — runs only while that index is absent, and is idempotent;
+   0011 — the Stripe `payments` table — is `CREATE TABLE IF NOT EXISTS` and runs every deploy).
 2. `wrangler r2 bucket create spyglass-files`. Configure an object-expiration lifecycle rule (two days is the
    backstop for finished job files) and separately verify that abandoned/incomplete multipart uploads are
    cleaned up by the bucket's lifecycle policy. Object expiration does not necessarily abort incomplete
@@ -128,7 +140,10 @@ Locally, secrets go in `.dev.vars`; in production, `wrangler secret put <name>`.
 
 ## Not done yet
 
-- Payments (Stripe): free balance is only granted by the admin.
+- Payments (Stripe): top-up checkout + webhook are implemented (see `STRIPE.md`) but stay
+  `billing_not_configured` until the founders open the Stripe account and set the secrets;
+  free balance is still only granted by the admin. No CLI command or landing page sells yet —
+  `POST /v1/billing/checkout` is the only surface.
 - Accounts are invite-link based; there is no self sign-up or email verification. A link stays valid until a new one is made.
 - A job that fails is free for the user, although the GPU may already have run.
 - Finished job metadata and result files are purged after about 24 hours; a minimal idempotency

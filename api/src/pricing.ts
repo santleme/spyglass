@@ -24,6 +24,24 @@ export const PRICING = {
   beta_grant_micro: 20_000_000, // US$20 free balance per invited account
 } as const;
 
+/**
+ * The one prepaid top-up package sold through Stripe Checkout. The same
+ * US$20 of balance is priced per payment rail: card in USD, Pix in BRL
+ * (Pix only settles in BRL). PROPOSED PRICES, not yet confirmed by the
+ * founders (2026-12-18): change them here and nowhere else, and re-check
+ * the BRL price against the exchange rate before enabling live payments.
+ * Amounts are in each currency's minor unit (cents/centavos), which is
+ * what Stripe charges; the credited balance stays microdollars.
+ */
+export const TOPUP_PACKAGE = {
+  package_id: "balance_usd_20",
+  credit_micro: 20_000_000, // US$20 of processing balance
+  card_amount_minor: 2_000, // US$20.00
+  card_currency: "usd",
+  pix_amount_minor: 9_900, // R$99.00
+  pix_currency: "brl",
+} as const;
+
 /** Exact charge for produced video frames: ceil(frames * 5000 / 3) micro. */
 export const videoFramesMicro = (frames: number) => Math.ceil((frames * 5000) / 3);
 export const imagesMicro = (images: number) => images * PRICING.image_micro;
