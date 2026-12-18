@@ -616,8 +616,10 @@ def test_batch_prepare_failure_is_isolated_and_reported(tmp_path, monkeypatch):
                       caption_batch=batch, batch_size=2,
                       on_progress=lambda *event: progress.append(event))
     assert batches == [[40, 60]]
-    assert report["sampled_frames"] == 3
-    assert report["caption_failed"] == 1
+    # The prepare-failed frame never reached captioning: it is not a
+    # sampled (charged) frame and not a caption failure.
+    assert report["sampled_frames"] == 2
+    assert report["caption_failed"] == 0
     assert report["failures"][0]["frame"] == 1
     assert report["failures"][0]["error"] == "MemoryError: resize failed"
     assert report["frames"][1] == "frames/frame_001.jpg"
@@ -646,3 +648,82 @@ def test_all_prepare_failures_fail_job(tmp_path, monkeypatch):
     with pytest.raises(frames.InputError, match="captioning failed on every frame"):
         discover(inputs, tmp_path / "out", caption=lambda _: [], extract=lambda _: [],
                  caption_batch=lambda _: [])
+
+
+def test_discover_mixed_pre_caption_failures_fail_the_job(tmp_path, monkeypatch):
+    # One frame fails to decode, the other decodes but fails before
+    # captioning (save, then prepare): no frame reached captioning, so
+    # the job fails instead of returning a successful empty discovery.
+    import pytest
+    from PIL import Image
+
+    from spyglass_engine import frames
+    from spyglass_engine.discover import Discoverer, discover
+
+    inputs = tmp_path / "in"
+    inputs.mkdir()
+    _truncated_jpeg(inputs / "a.jpg")
+    Image.new("RGB", (32, 32), "red").save(inputs / "b.jpg")
+
+    real_save = Image.Image.save
+
+    def failing_save(self, fp, *args, **kwargs):
+        if "frame_" in str(fp):
+            raise OSError("disk full")
+        return real_save(self, fp, *args, **kwargs)
+
+    monkeypatch.setattr(Image.Image, "save", failing_save)
+    with pytest.raises(frames.InputError, match="no frame reached captioning"):
+        discover(inputs, tmp_path / "out", caption=lambda _: ["a cat"],
+                 extract=lambda _: [], max_frames=20)
+    monkeypatch.undo()
+
+    def failing_prepare(_image):
+        raise MemoryError("resize failed")
+
+    monkeypatch.setattr(Discoverer, "_prepare", staticmethod(failing_prepare))
+    with pytest.raises(frames.InputError, match="no frame reached captioning"):
+        discover(inputs, tmp_path / "out2", caption=lambda _: ["a cat"],
+                 extract=lambda _: [], caption_batch=lambda _: [], max_frames=20)
+
+
+def test_discover_save_failure_is_not_sampled_or_a_caption_failure(tmp_path, monkeypatch):
+    from PIL import Image
+
+    from spyglass_engine.concepts import Span
+    from spyglass_engine.discover import discover
+
+    inputs = tmp_path / "in"
+    inputs.mkdir()
+    Image.new("RGB", (40, 32), "red").save(inputs / "a.jpg")
+    Image.new("RGB", (50, 32), "blue").save(inputs / "b.jpg")
+
+    real_save = Image.Image.save
+
+    def failing_save(self, fp, *args, **kwargs):
+        if "frame_" in str(fp) and self.width == 50:
+            raise OSError("disk full")
+        return real_save(self, fp, *args, **kwargs)
+
+    monkeypatch.setattr(Image.Image, "save", failing_save)
+    report = discover(inputs, tmp_path / "out", caption=lambda _: ["a cat"],
+                      extract=lambda _: [Span("a cat", "animal")], max_frames=20)
+    assert report["sampled_frames"] == 1, "only the frame that reached captioning is sampled/charged"
+    assert report["caption_failed"] == 0, "a save failure is not a caption failure"
+    assert [c["name"] for c in report["concepts"]] == ["cat"]
+    assert len(report["failures"]) == 1
+
+
+def test_discover_genuinely_empty_caption_is_still_empty_success(tmp_path):
+    from PIL import Image
+
+    from spyglass_engine.discover import discover
+
+    inputs = tmp_path / "in"
+    inputs.mkdir()
+    Image.new("RGB", (32, 32), "red").save(inputs / "a.jpg")
+    report = discover(inputs, tmp_path / "out", caption=lambda _: [],
+                      extract=lambda _: [], max_frames=20)
+    assert report["sampled_frames"] == 1
+    assert report["caption_failed"] == 0
+    assert report["concepts"] == []

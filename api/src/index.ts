@@ -426,6 +426,18 @@ function plan(input: { kind?: string; files?: FileSpec[]; objects?: unknown[]; f
     breakdown: { video_frames: videoFrames, images, sampled_frames: 0, discovery_micro: 0 } };
 }
 
+/** A runner-reported count, or null when it is not a usable count. The
+ *  runner is ours, but its report crosses a trust boundary into billing
+ *  and the durable usage caps: a malformed count must never settle as
+ *  NaN, reduce cap consumption below zero, or inflate it past the work
+ *  that was authorized. Invalid counts fall back to the planned work;
+ *  valid counts are clamped to it. The dataset itself is never rejected
+ *  over report arithmetic. */
+const validCount = (value: unknown): number | null =>
+  Number.isInteger(value) && (value as number) >= 0 ? value as number : null;
+const settleCount = (value: unknown, planned: number) =>
+  Math.min(validCount(value) ?? planned, planned);
+
 /**
  * What a completed annotate job actually produced costs, in microdollars.
  * The engine reports the video/image split; older reports fall back to the
@@ -434,15 +446,16 @@ function plan(input: { kind?: string; files?: FileSpec[]; objects?: unknown[]; f
  */
 function producedMicro(config: Config, report: { images: number; produced?: { video_frames?: number; images?: number } }, reserved: number) {
   const video = report.produced?.video_frames, images = report.produced?.images;
-  if (Number.isInteger(video) && Number.isInteger(images) && video! >= 0 && images! >= 0)
+  if (validCount(video) !== null && validCount(images) !== null)
     return Math.min(reserved, videoFramesMicro(video!) + imagesMicro(images!));
-  const plannedImages = Math.min(config.images ?? 0, report.images);
-  return Math.min(reserved, videoFramesMicro(Math.max(0, report.images - plannedImages)) + imagesMicro(plannedImages));
+  const produced = settleCount(report.images, config.frames);
+  const plannedImages = Math.min(config.images ?? 0, produced);
+  return Math.min(reserved, videoFramesMicro(Math.max(0, produced - plannedImages)) + imagesMicro(plannedImages));
 }
 
 /** Terminal transition. Only the first caller wins, and it settles the reservation exactly once. */
 async function finish(env: Env, job: Job, state: "completed" | "failed" | "cancelled", used: number, extra: { error?: string; report?: string; units?: number; refundDiscovery?: boolean } = {}) {
-  const spent = Math.min(job.reserved, Math.max(0, used));
+  const spent = Math.min(job.reserved, Math.max(0, Number.isFinite(used) ? used : 0));
   const at = now();
   const config = JSON.parse(job.config) as Config;
   // Cancellation accounting reads the persisted pre-transition state in
@@ -891,7 +904,13 @@ const queueLimit = (job: Job) =>
 
 async function reconcile(env: Env, job: Job) {
   if (["uploading", "queued", "processing"].includes(job.state) && now() - job.updated_at > (job.state === "queued" ? queueLimit(job) : job.state === "processing" ? PROCESSING_LIMIT : STUCK)) {
-    await finish(env, job, "failed", 0, { error: "Timed out. Nothing was charged." });
+    // Cap accounting follows the work actually consumed, not the money:
+    // a job that reached processing occupied the infrastructure and its
+    // planned units count toward the usage caps (money stays $0, as for
+    // every failure); uploading/queued never reached a runner and count
+    // nothing. Cancellation already accounted this way.
+    const units = job.state === "processing" ? (JSON.parse(job.config) as Config).frames : 0;
+    await finish(env, job, "failed", 0, { error: "Timed out. Nothing was charged.", units });
     return (await env.DB.prepare("SELECT * FROM jobs WHERE id = ?").bind(job.id).first<Job>())!;
   }
   return job;
@@ -1542,18 +1561,27 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
         // run nets $0 end to end.
         // A job reserved in historical credits settles in credits as before.
         const emptyDataset = config.kind === "annotate" && result.report.objects === 0;
+        // Units feed the durable daily/monthly/global caps, so they are
+        // sanitized and clamped to the authorized work (settleCount):
+        // a negative count must not refund cap room, an excessive one
+        // must not exhaust the shared budget, a malformed one falls back
+        // to the planned count. Money was already capped by finish.
+        const producedUnits = settleCount(
+          config.kind === "discover" ? result.report.sampled_frames : result.report.images,
+          config.frames);
         const spent = emptyDataset ? 0
           : job.unit !== "micro_usd"
           ? (config.kind === "discover"
               // Historical tariff: 10 credits per sampled frame. New reports
               // carry sampled_frames; pre-migration reports already folded
               // the x10 into images.
-              ? (result.report.sampled_frames !== undefined ? result.report.sampled_frames * 10 : result.report.images)
-              : result.report.images)
+              ? (result.report.sampled_frames !== undefined
+                  ? (validCount(result.report.sampled_frames) ?? producedUnits) * 10
+                  : validCount(result.report.images) ?? producedUnits)
+              : validCount(result.report.images) ?? producedUnits)
           : config.kind === "discover"
             ? ((result.report.concepts?.length ?? 0) > 0 ? PRICING.discover_standalone_micro : 0)
           : producedMicro(config, result.report, job.reserved);
-        const producedUnits = config.kind === "discover" ? (result.report.sampled_frames ?? config.frames) : result.report.images;
         await finish(env, job, "completed", spent, { report: JSON.stringify(result.report), units: producedUnits });
       }
       else {
@@ -1580,8 +1608,13 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
           if (typeof value === "number" && Number.isFinite(value) && value > 0)
             telemetry[key] = Math.floor(value);
         }
+        // The runner ran and failed: money stays $0 (never pay for a
+        // failed job), but the planned units count toward the usage
+        // caps, exactly as a cancellation after processing does —
+        // otherwise repeated failures farm GPU past the limits.
         await finish(env, job, "failed", 0, {
           error: String(result.error ?? "Processing failed.").slice(0, 500),
+          units: (JSON.parse(job.config) as Config).frames,
           ...(Object.keys(telemetry).length ? { report: JSON.stringify({ timings: telemetry }) } : {}),
         });
       }
@@ -1986,19 +2019,45 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
         // before the submit fetch: stamping after the 202 could land after
         // the container process already started and fake a clock skew. The
         // submit round-trip therefore sits inside dispatch_to_process_seconds,
-        // declared there rather than hidden. Persisted only when the runner
-        // accepted; a failed dispatch leaves it null (transition_not_recorded).
+        // declared there rather than hidden. Persisted when the runner
+        // accepted or may have accepted (ambiguous outcome below); a
+        // dispatch that certainly never spawned leaves it null
+        // (transition_not_recorded).
         const dispatchedAtMs = Date.now();
         if (!env.RUNNER_SECRET) console.error("RUNNER_SECRET is not configured; dispatch cannot authenticate.");
-        const response = !target || !env.RUNNER_SECRET ? null : await fetch(target, {
-          method: "POST", signal: AbortSignal.timeout(30_000),
-          headers: { authorization: `Bearer ${env.RUNNER_SECRET}`, "content-type": "application/json" },
-          body: JSON.stringify({ id: jobId, api: url.origin, secret, files: files.map((f) => f.name), config: JSON.parse(job.config) }),
-        }).catch(() => null);
-        if (!response?.ok) await finish(env, job, "failed", 0, { error: "Could not reach the processing service. Nothing was charged." });
-        else await env.DB.prepare("UPDATE jobs SET dispatched_at_ms = ? WHERE id = ?")
-          .bind(dispatchedAtMs, jobId).run()
-          .catch((error) => console.error("Could not record dispatch instant:", jobId, String(error)));
+        let response: Response | null = null, dispatchError: unknown = null;
+        if (target && env.RUNNER_SECRET) {
+          try {
+            response = await fetch(target, {
+              method: "POST", signal: AbortSignal.timeout(30_000),
+              headers: { authorization: `Bearer ${env.RUNNER_SECRET}`, "content-type": "application/json" },
+              body: JSON.stringify({ id: jobId, api: url.origin, secret, files: files.map((f) => f.name), config: JSON.parse(job.config) }),
+            });
+          } catch (error) { dispatchError = error; }
+        }
+        // The submit endpoint spawns before it answers, so only some
+        // outcomes prove nothing was spawned: missing configuration, or an
+        // explicit 4xx (auth/validation run before the spawn). A timeout,
+        // a network failure, 408/429 or a 5xx is ambiguous — the runner
+        // may already hold the job. Settling an ambiguous dispatch as
+        // failed would refund and discard an accepted job's result, so
+        // the job stays queued instead: an accepted runner completes it
+        // through the callback, and if nobody accepted it, reconcile
+        // fails it at the queue limit. The trade-off is a genuinely lost
+        // dispatch waiting out that limit instead of erroring at once.
+        const certainlyNotSpawned = !target || !env.RUNNER_SECRET
+          || (response !== null && response.status >= 400 && response.status < 500
+              && response.status !== 408 && response.status !== 429);
+        if (certainlyNotSpawned)
+          await finish(env, job, "failed", 0, { error: "Could not reach the processing service. Nothing was charged." });
+        else {
+          if (!response?.ok)
+            console.error("Ambiguous dispatch outcome; leaving job queued for the runner callback or queue-limit reconcile:",
+              jobId, response ? `HTTP ${response.status}` : String(dispatchError));
+          await env.DB.prepare("UPDATE jobs SET dispatched_at_ms = ? WHERE id = ?")
+            .bind(dispatchedAtMs, jobId).run()
+            .catch((error) => console.error("Could not record dispatch instant:", jobId, String(error)));
+        }
       }
       return Response.json(await view(env, await ownJob(env, me.id, jobId)));
     }
@@ -2076,24 +2135,27 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
 
 export default {
   async fetch(request, env, ctx) {
-    try {
-      const response = await route(request, env, ctx);
-      // Compact evidence is sensitive too, including on recovery and
-      // idempotency views. Protect all job/discovery JSON responses.
-      const path = new URL(request.url).pathname;
-      if (/^\/v1\/(?:jobs|discoveries)(?:\/|$)/.test(path)
-          && response.headers.get("content-type")?.includes("application/json"))
+    // Everything under /v1 is account data — job views, evidence, result
+    // bytes, balance, identity — and /internal carries job inputs and
+    // outputs. None of it may be retained by a browser or proxy cache,
+    // errors included (they can name balances and limits).
+    const path = new URL(request.url).pathname;
+    const noStore = (response: Response) => {
+      if (/^\/(?:v1|internal)(?:\/|$)/.test(path))
         response.headers.set("cache-control", "no-store");
       return response;
+    };
+    try {
+      return noStore(await route(request, env, ctx));
     } catch (error) {
       if (error instanceof URIError) error = new Fail(400, "bad_path", "Malformed URL.");
       if (error instanceof Fail) {
         const { headers, ...fields } = error.detail;
-        return Response.json({ error: { code: error.code, message: error.message, ...fields } },
-          { status: error.status, ...(headers && { headers }) });
+        return noStore(Response.json({ error: { code: error.code, message: error.message, ...fields } },
+          { status: error.status, ...(headers && { headers }) }));
       }
       console.error(error instanceof Error ? error.stack : error);
-      return Response.json({ error: { code: "internal", message: "Internal error." } }, { status: 500 });
+      return noStore(Response.json({ error: { code: "internal", message: "Internal error." } }, { status: 500 }));
     }
   },
   async scheduled(_event, env) {
