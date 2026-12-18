@@ -30,7 +30,9 @@ const program = new Command();
 const HINTS: Record<string, { hint: string; next?: string }> = {
   not_authenticated: { hint: "No valid token for this API.", next: "spyglass join <invite link>" },
   bad_invite: { hint: "The invite link is invalid, expired or already used; ask for a new one." },
-  insufficient_balance: { hint: "Balance is below the job maximum. Lower --frames or ask for more balance.", next: "spyglass balance" },
+  insufficient_balance: { hint: "Balance is below the job maximum. Lower --frames, or top up with spyglass topup --pix or spyglass topup --card (the payer completes the checkout; payments may not be enabled yet).", next: "spyglass balance" },
+  billing_not_configured: { hint: "Payments are not enabled on this deployment yet, so no checkout was created and nothing was charged. Balance still comes from invites; do not retry until the team enables payments.", next: "spyglass balance" },
+  stripe_unavailable: { hint: "The payment provider could not create the checkout; nothing was charged. Wait and run the same topup command again.", next: "spyglass balance" },
   over_max_cost: { hint: "The job would exceed --max-cost. Re-estimate, then raise the cap only with the user's approval.", next: "spyglass estimate <input> --objects <list>" },
   upgrade_required: { hint: "This CLI speaks the old credit unit. Upgrade: npm install -g @spyglass-ai/cli@latest." },
   limit_reached: { hint: "A daily/monthly or concurrency limit is full; nothing was charged.", next: "spyglass limits" },
@@ -784,6 +786,43 @@ program.command("balance").action(async () => {
   const data = await json<{ balance_micro: number; balance_usd: number; history: unknown[] }>("/v1/balance");
   print(data, `${dollars(data.balance_micro)} balance (video $0.10/min at 1 FPS, images $2 per 1,000)`);
 });
+
+/** One prepaid package, sold through hosted Stripe Checkout. The method is
+ *  the payer's choice, never a default: exactly one of --pix / --card, so an
+ *  agent cannot pick how the user pays by omission. This command only mints
+ *  the checkout URL — paying happens on Stripe's page, by the payer, and the
+ *  balance credits when the payment confirms (Pix asynchronously), never
+ *  when the URL opens. Prices come from the response, never from constants
+ *  here, so a price change is a server change alone. While payments are not
+ *  enabled on the deployment the API answers 503 billing_not_configured. */
+type Checkout = { payment_id: string; checkout_url: string; package_id: string;
+  payment_method: string; amount_minor: number; currency: string;
+  credit_micro: number; credit_usd: number; note?: string };
+const charged = (amountMinor: number, currency: string) => {
+  const amount = (amountMinor / 100).toFixed(2);
+  return currency === "brl" ? `R$${amount}` : currency === "usd" ? `$${amount}` : `${amount} ${currency.toUpperCase()}`;
+};
+program.command("topup")
+  .option("--pix", "pay by Pix, charged in BRL (Brazilian payers)")
+  .option("--card", "pay by card, charged in USD")
+  .action(async (o: { pix?: boolean; card?: boolean }) => {
+    if (Boolean(o.pix) === Boolean(o.card))
+      throw new CliError("Choose how to pay: spyglass topup --pix (Pix, BRL) or spyglass topup --card (card, USD).", 2, "bad_input");
+    const data = await json<Checkout>("/v1/billing/checkout", { payment_method: o.pix ? "pix" : "card" });
+    // The URL is handed to a payer, so a reply without a usable https
+    // checkout is a provider failure, never something to print as success.
+    if (typeof data?.checkout_url !== "string" || !URL.canParse(data.checkout_url)
+      || new URL(data.checkout_url).protocol !== "https:")
+      throw new CliError("The payment provider returned no usable checkout URL. No charge was made; try again.", 1, "stripe_unavailable");
+    print(data, [
+      `Top up ${dollars(data.credit_micro)} of balance for ${charged(data.amount_minor, data.currency)} (${o.pix ? "Pix" : "card"}).`,
+      "Open this checkout to pay:",
+      data.checkout_url,
+      "Nothing is credited yet: the balance lands when the payment confirms" +
+        (o.pix ? " (Pix confirms asynchronously, so it may take a little while)." : ".") +
+        " Then check: spyglass balance",
+    ]);
+  });
 
 const INPUT = "image, video, folder (up to 200 files) or direct link to a file; 2 GB at most";
 const annotation = (command: Command) => command
