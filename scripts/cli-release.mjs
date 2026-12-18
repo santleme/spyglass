@@ -21,6 +21,32 @@ const shaPattern = /^[a-f0-9]{40}$/;
 
 const run = (file, args, options) => execFileSync(file, args, { encoding: "utf8", ...options })?.trim();
 const git = (...args) => run("git", args);
+
+// The publish job checks out with persist-credentials: false so the token
+// never lands in .git/config where later steps (npm publish) could read it.
+// That also means plain `git fetch origin` is anonymous, which stopped
+// working when the repository became private. Authenticate each fetch
+// individually instead: the header travels in the child process
+// environment only — never in argv, never in a config file, and scoped to
+// github.com so git cannot send it to another host. Without a token the
+// fetch refuses to run rather than falling back to anonymous access.
+export function authenticatedFetchEnv(token = process.env.GH_TOKEN) {
+  if (!token) {
+    throw new Error("GH_TOKEN is required to fetch from the private repository; refusing anonymous fetch");
+  }
+  const basic = Buffer.from(`x-access-token:${token}`).toString("base64");
+  return {
+    ...process.env,
+    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
+    GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${basic}`,
+    GIT_TERMINAL_PROMPT: "0",
+  };
+}
+
+export function fetchOrigin(args, token) {
+  run("git", ["fetch", ...args], { env: authenticatedFetchEnv(token) });
+}
 const npm = (args, cwd) => run("npm", args, { cwd, stdio: "inherit" });
 const tag = (version) => `cli-v${version}`;
 const tagCommit = (version) => git("rev-parse", "--verify", `refs/tags/${tag(version)}^{commit}`);
@@ -225,7 +251,7 @@ async function waitForApi(source) {
     const deployed = run("python3", ["scripts/deploy-prev.py", "cloudflare-api"]);
     if (shaPattern.test(deployed)) {
       // API deploys may record a commit newer than the initial shallow view.
-      git("fetch", "--no-tags", "origin", "main");
+      fetchOrigin(["--no-tags", "origin", "main"]);
       if (git("cat-file", "-t", deployed) === "commit" && !diff(deployed, source, apiInputs)) {
         console.log(`Cloudflare deployment ${deployed} matches the tested API inputs`);
         return true;
@@ -335,7 +361,7 @@ async function publish(plan, output) {
   }
   await publishedVersion(plan);
   smoke(`${packageName}@${plan.version}`, plan.version);
-  git("fetch", "--tags", "origin");
+  fetchOrigin(["--tags", "origin"]);
   const ref = `refs/tags/${tag(plan.version)}`;
   const present = git("tag", "--list", tag(plan.version));
   if (present && tagCommit(plan.version) !== plan.source) throw new Error(`${ref} has an unexpected target`);
