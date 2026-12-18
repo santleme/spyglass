@@ -2799,8 +2799,11 @@ test("stripe top-up: checkout opens, webhook credits once, refund debits", async
   assert.equal(await balanceMicro(token), 0, "opening the checkout credits nothing");
 
   const sessionId = stripeSessions.at(-1).id;
+  let webhookSeq = 0;
   const webhook = async (type, object, secret = process.env.TEST_STRIPE_WEBHOOK_SECRET) => {
-    const raw = JSON.stringify({ id: `evt_${run}`, type, data: { object } });
+    // Real Stripe events carry unique ids and a livemode flag; the
+    // handler dedupes on the id and refuses mode mismatches.
+    const raw = JSON.stringify({ id: `evt_${run}_${++webhookSeq}`, type, livemode: false, data: { object } });
     const at = Math.floor(Date.now() / 1000);
     const signature = `t=${at},v1=${createHmac("sha256", secret).update(`${at}.${raw}`).digest("hex")}`;
     return call("/v1/billing/stripe/webhook", {

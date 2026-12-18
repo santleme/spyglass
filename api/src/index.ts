@@ -1,7 +1,7 @@
 /** spyglass API v1: auth, balance, jobs, temporary files. The GPU is only reached from here. */
 
 import { verifyConcepts } from "./verify.js";
-import { BillingFail, createCheckout, handleStripeWebhook } from "./billing.js";
+import { BillingFail, createCheckout, handleStripeWebhook, reconcilePayments } from "./billing.js";
 import { PRICING, dollars, dollarsCeil, dollarsFloor, imagesMicro, usd, videoFramesMicro } from "./pricing.js";
 import favicon from "../../src/app/favicon.ico";
 import iconSvg from "../../src/app/icon.svg";
@@ -2213,6 +2213,14 @@ export default {
     // nothing recorded about what it reached. Oldest first, a hundred per tick,
     // so a backlog drains steadily instead of failing repeatedly.
     for (const job of stuck.results) await attempt("reconcile", job.id, () => reconcile(env, job));
+    // Stripe top-ups whose webhook never landed: settle stale
+    // pending/awaiting payments against Stripe through the same
+    // idempotent credit path. No-op until the Stripe secrets exist.
+    await attempt("billing-reconcile", "-", async () => {
+      const result = await reconcilePayments(env);
+      if (result.credited || result.failed || result.errors)
+        console.log("billing reconcile:", JSON.stringify(result));
+    });
     const stranded = await env.DB.prepare("SELECT DISTINCT m.job_id AS id FROM multipart_uploads m JOIN jobs j ON j.id = m.job_id WHERE j.state IN ('completed','failed','cancelled') OR (j.state IN ('uploading','processing') AND j.updated_at < ?) OR (j.state = 'queued' AND j.updated_at < CASE WHEN json_extract(j.config, '$.kind') = 'discover' THEN ? ELSE ? END) LIMIT 100")
       .bind(now() - STUCK, now() - DISCOVER_QUEUE_LIMIT, now() - ANNOTATE_QUEUE_LIMIT).all<{ id: string }>();
     // Retry aborts without deleting a completed job's retained results just because one abort failed.

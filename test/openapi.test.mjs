@@ -211,6 +211,10 @@ const NON_CLIENT_PAIRS = new Set([
   "409 not_running", // runner-internal callbacks
   "400 bad_signature", // Stripe webhook, not a client surface
   "400 stripe_mismatch", // Stripe webhook, not a client surface
+  "400 livemode_mismatch", // Stripe webhook, not a client surface
+  "500 stripe_lookup_failed", // Stripe webhook retry signal, not a client surface
+  "500 unknown_payment", // Stripe webhook retry signal, not a client surface
+  "500 reversal_conflict", // Stripe webhook retry signal, not a client surface
 ]);
 const clientPairs = new Set([...failPairs].filter((pair) => !NON_CLIENT_PAIRS.has(pair)));
 // The global catch in the fetch handler: any unhandled throw is a 500.

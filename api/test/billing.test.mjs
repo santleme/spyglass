@@ -15,7 +15,7 @@ const bundled = await build({
   entryPoints: [new URL("../src/billing.ts", import.meta.url).pathname],
   bundle: true, write: false, format: "esm", platform: "neutral",
 });
-const { createCheckout, handleStripeWebhook, verifyStripeSignature, BillingFail } =
+const { createCheckout, handleStripeWebhook, reconcilePayments, verifyStripeSignature, BillingFail } =
   await import(`data:text/javascript,${encodeURIComponent(bundled.outputFiles[0].text)}`);
 
 const schema = readFileSync(new URL("../schema.sql", import.meta.url), "utf8");
@@ -34,17 +34,23 @@ function fakeDb() {
     all: async () => ({ results: sqlite.prepare(sql).all(...params) }),
     _sql: sql, _params: params,
   });
+  let batchQueue = Promise.resolve();
   return {
     sqlite,
     prepare: (sql) => statement(sql),
-    batch: async (statements) => {
-      sqlite.exec("BEGIN");
-      try {
-        const results = [];
-        for (const entry of statements) results.push(await entry.run());
-        sqlite.exec("COMMIT");
-        return results;
-      } catch (error) { sqlite.exec("ROLLBACK"); throw error; }
+    batch: (statements) => {
+      const run = async () => {
+        sqlite.exec("BEGIN");
+        try {
+          const results = [];
+          for (const entry of statements) results.push(await entry.run());
+          sqlite.exec("COMMIT");
+          return results;
+        } catch (error) { sqlite.exec("ROLLBACK"); throw error; }
+      };
+      const result = batchQueue.then(run, run);
+      batchQueue = result.catch(() => {});
+      return result;
     },
   };
 }
@@ -57,7 +63,9 @@ const balanceMicro = (db) =>
   db.sqlite.prepare("SELECT COALESCE(SUM(amount), 0) AS b FROM ledger WHERE user_id = 'usr_1' AND unit = 'micro_usd'").get().b;
 const sign = (raw, secret = WEBHOOK_SECRET, at = Math.floor(Date.now() / 1000)) =>
   `t=${at},v1=${createHmac("sha256", secret).update(`${at}.${raw}`).digest("hex")}`;
-const event = (type, object) => JSON.stringify({ id: `evt_${Math.random()}`, type, data: { object } });
+let eventSeq = 0;
+const event = (type, object, extra = {}) =>
+  JSON.stringify({ id: `evt_${++eventSeq}`, type, livemode: false, data: { object }, ...extra });
 
 /** Fake Stripe: records the form, answers a session like the real API. */
 function fakeStripe({ fail = false } = {}) {
@@ -230,8 +238,9 @@ test("dispute debits the credit; winning it restores exactly once", async () => 
   const { made } = await checkout(db, "card");
   const paid = event("checkout.session.completed", sessionObject(made));
   await handleStripeWebhook(envWith(db), paid, sign(paid));
+  // Real dispute shape: no metadata, amount/currency/status present.
   const dispute = { id: "dp_test_1", charge: "ch_test_1", payment_intent: "pi_test_1",
-    metadata: { spyglass_payment_id: made.payment_id } };
+    amount: 2000, currency: "usd", status: "needs_response" };
   const created = event("charge.dispute.created", dispute);
   assert.equal((await handleStripeWebhook(envWith(db), created, sign(created))).debited_micro, 20_000_000);
   assert.equal(balanceMicro(db), 0);
@@ -241,4 +250,216 @@ test("dispute debits the credit; winning it restores exactly once", async () => 
   assert.equal(balanceMicro(db), 20_000_000);
   await handleStripeWebhook(envWith(db), won, sign(won));
   assert.equal(balanceMicro(db), 20_000_000, "a repeated dispute-won delivery restores once");
+});
+
+// --- Review findings 1-6 (PR #142): reversal replay/concurrency,
+// warning disputes, out-of-order charge events, livemode, reconcile. ---
+
+const paymentRow = (db, id) => db.sqlite.prepare("SELECT * FROM payments WHERE id = ?").get(id);
+const deliver = (db, raw, fetchFn) => handleStripeWebhook(envWith(db), raw, sign(raw), fetchFn);
+const disputeObject = (extra = {}) => ({
+  id: "dp_test_1", charge: "ch_test_1", payment_intent: "pi_test_1",
+  amount: 2000, currency: "usd", status: "needs_response", ...extra,
+});
+const refundObject = (made, refunded, amount = 2000) => ({
+  id: "ch_test_1", payment_intent: "pi_test_1", amount, amount_refunded: refunded,
+  metadata: { spyglass_payment_id: made.payment_id },
+});
+async function paidCard(db) {
+  const { made } = await checkout(db, "card");
+  const paid = event("checkout.session.completed", sessionObject(made));
+  await deliver(db, paid);
+  assert.equal(balanceMicro(db), 20_000_000);
+  return made;
+}
+
+test("finding 1: replayed dispute.created after the dispute is won cannot block the refund", async () => {
+  const db = fakeDb();
+  const made = await paidCard(db);
+  const created = event("charge.dispute.created", disputeObject());
+  assert.equal((await deliver(db, created)).debited_micro, 20_000_000);
+  const won = event("charge.dispute.closed", disputeObject({ status: "won" }));
+  assert.equal((await deliver(db, won)).restored_micro, 20_000_000);
+  assert.equal(balanceMicro(db), 20_000_000);
+  // Same delivery again (Stripe retry / dashboard resend, fresh signature).
+  const replay = await deliver(db, created);
+  assert.deepEqual([replay.duplicate, replay.debited_micro], [true, 0]);
+  // And the same step under a brand-new event id is still a no-op.
+  const replayNewId = event("charge.dispute.created", disputeObject());
+  assert.equal((await deliver(db, replayNewId)).debited_micro, 0);
+  assert.equal(balanceMicro(db), 20_000_000);
+  assert.equal(paymentRow(db, made.payment_id).reversed_micro, 0);
+  assert.equal(paymentRow(db, made.payment_id).status, "credited");
+  // The refund that follows still debits: no balance plus money back.
+  const refund = event("charge.refunded", refundObject(made, 2000));
+  assert.equal((await deliver(db, refund)).debited_micro, 20_000_000);
+  assert.equal(balanceMicro(db), 0);
+  // Mirror: replaying the won close after the refund restores nothing.
+  assert.equal((await deliver(db, won)).duplicate, true);
+  const wonNewId = event("charge.dispute.closed", disputeObject({ status: "won" }));
+  assert.equal((await deliver(db, wonNewId)).restored_micro, 0);
+  assert.equal(balanceMicro(db), 0);
+  assert.equal(paymentRow(db, made.payment_id).status, "refunded");
+});
+
+test("finding 2: concurrent reversals never debit past the credit", async () => {
+  const db = fakeDb();
+  const made = await paidCard(db);
+  const half = event("charge.refunded", refundObject(made, 1000));
+  const full = event("charge.refunded", refundObject(made, 2000));
+  const [a, b] = await Promise.all([deliver(db, half), deliver(db, full)]);
+  assert.equal(a.debited_micro + b.debited_micro, 20_000_000,
+    "half + full refund racing debit the credit once in total");
+  assert.equal(balanceMicro(db), 0, "never below zero on a US$20 payment");
+  assert.equal(paymentRow(db, made.payment_id).reversed_micro, 20_000_000);
+
+  const db2 = fakeDb();
+  const made2 = await paidCard(db2);
+  const refund = event("charge.refunded", refundObject(made2, 2000));
+  const dispute = event("charge.dispute.created", disputeObject());
+  const [c, d] = await Promise.all([deliver(db2, refund), deliver(db2, dispute)]);
+  assert.equal(c.debited_micro + d.debited_micro, 20_000_000,
+    "refund + dispute racing debit the credit once in total");
+  assert.equal(balanceMicro(db2), 0);
+});
+
+test("finding 3: warning disputes debit nothing; escalation and partial disputes debit proportionally", async () => {
+  const db = fakeDb();
+  const made = await paidCard(db);
+  const warning = event("charge.dispute.created", disputeObject({ status: "warning_needs_response" }));
+  const warned = await deliver(db, warning);
+  assert.deepEqual([warned.warning, warned.debited_micro], [true, 0]);
+  assert.equal(balanceMicro(db), 20_000_000, "an inquiry withdraws no funds");
+  const closed = event("charge.dispute.closed", disputeObject({ status: "warning_closed" }));
+  assert.equal((await deliver(db, closed)).restored_micro, 0);
+  assert.equal(balanceMicro(db), 20_000_000);
+  assert.notEqual(paymentRow(db, made.payment_id).status, "dispute_lost");
+
+  // Escalation arrives as dispute.updated with a real status: debit then,
+  // proportionally to the dispute amount (half the charge here).
+  const escalated = event("charge.dispute.updated",
+    disputeObject({ id: "dp_test_2", amount: 1000, status: "needs_response" }));
+  assert.equal((await deliver(db, escalated)).debited_micro, 10_000_000);
+  assert.equal(balanceMicro(db), 10_000_000);
+  const lost = event("charge.dispute.closed",
+    disputeObject({ id: "dp_test_2", amount: 1000, status: "lost" }));
+  assert.equal((await deliver(db, lost)).debited_micro, 0, "closing lost does not debit twice");
+  assert.equal(balanceMicro(db), 10_000_000);
+  assert.equal(paymentRow(db, made.payment_id).status, "dispute_lost");
+});
+
+test("finding 4: dispute before the checkout webhook resolves via the PaymentIntent", async () => {
+  const db = fakeDb();
+  const { made } = await checkout(db, "card");
+  // No checkout webhook yet: the row does not know the intent id, and the
+  // dispute object carries no metadata. The lookup asks Stripe for the
+  // PaymentIntent, whose metadata names the payment.
+  const lookups = [];
+  const fetchFn = async (url) => {
+    lookups.push(url);
+    return Response.json({ id: "pi_test_1", metadata: { spyglass_payment_id: made.payment_id } });
+  };
+  const created = event("charge.dispute.created", disputeObject());
+  assert.equal((await deliver(db, created, fetchFn)).debited_micro, 20_000_000);
+  assert.match(lookups[0], /\/v1\/payment_intents\/pi_test_1$/);
+  assert.equal(balanceMicro(db), -20_000_000, "debit recorded before the credit lands");
+  const paid = event("checkout.session.completed", sessionObject(made));
+  assert.equal((await deliver(db, paid)).credited, true);
+  assert.equal(balanceMicro(db), 0, "credit and dispute net out");
+
+  // Unresolvable lookup is retryable and records nothing: the same
+  // delivery succeeds once Stripe answers.
+  const db2 = fakeDb();
+  const second = await checkout(db2, "card");
+  const raw = event("charge.dispute.created", disputeObject());
+  const down = async () => Response.json({ error: { type: "api_error" } }, { status: 500 });
+  await assert.rejects(deliver(db2, raw, down),
+    (error) => error.status === 500 && error.code === "stripe_lookup_failed");
+  const up = async () =>
+    Response.json({ id: "pi_test_1", metadata: { spyglass_payment_id: second.made.payment_id } });
+  assert.equal((await deliver(db2, raw, up)).debited_micro, 20_000_000,
+    "the retried delivery is processed, not deduped away");
+
+  // A foreign intent (no spyglass metadata) is ignored, not retried.
+  const foreign = event("charge.dispute.created", disputeObject({ id: "dp_foreign", charge: "ch_foreign", payment_intent: "pi_other" }));
+  const foreignFetch = async () => Response.json({ id: "pi_other", metadata: {} });
+  assert.equal((await deliver(db2, foreign, foreignFetch)).ignored, "foreign_dispute");
+});
+
+test("finding 4b: refund before the credit lands nets out when the session settles", async () => {
+  const db = fakeDb();
+  const { made } = await checkout(db, "card");
+  const refund = event("charge.refunded", refundObject(made, 2000));
+  assert.equal((await deliver(db, refund)).debited_micro, 20_000_000);
+  const paid = event("checkout.session.completed", sessionObject(made));
+  assert.equal((await deliver(db, paid)).credited, true);
+  assert.equal(balanceMicro(db), 0);
+  assert.equal(paymentRow(db, made.payment_id).status, "refunded",
+    "the late credit does not resurrect a refunded payment");
+});
+
+test("finding 5: livemode must match the secret key mode", async () => {
+  const db = fakeDb();
+  const { made } = await checkout(db, "card");
+  const liveEvent = event("checkout.session.completed", sessionObject(made), { livemode: true });
+  await assert.rejects(deliver(db, liveEvent),
+    (error) => error.status === 400 && error.code === "livemode_mismatch");
+  assert.equal(balanceMicro(db), 0, "a live event under a test key credits nothing");
+  const noMode = JSON.stringify({ id: "evt_nomode", type: "checkout.session.completed",
+    data: { object: sessionObject(made) } });
+  await assert.rejects(deliver(db, noMode), (error) => error.code === "livemode_mismatch");
+  // And the mirror: test event under a live key.
+  const testEvent = event("checkout.session.completed", sessionObject(made));
+  await assert.rejects(
+    handleStripeWebhook(envWith(db, { STRIPE_SECRET_KEY: "sk_live_unit" }), testEvent, sign(testEvent)),
+    (error) => error.code === "livemode_mismatch");
+  assert.equal(balanceMicro(db), 0, "test payments never credit real balance");
+  // The matching-mode delivery still works afterwards.
+  assert.equal((await deliver(db, testEvent)).credited, true);
+  assert.equal(balanceMicro(db), 20_000_000);
+});
+
+test("finding 6: reconciliation settles a paid session whose webhook was lost", async () => {
+  const db = fakeDb();
+  const { made } = await checkout(db, "pix");
+  const unpaid = event("checkout.session.completed", sessionObject(made, { payment_status: "unpaid" }));
+  await deliver(db, unpaid);
+  assert.equal(balanceMicro(db), 0);
+  // Age the row past the reconcile threshold; Stripe now says paid.
+  db.sqlite.prepare("UPDATE payments SET updated_at = updated_at - 3600").run();
+  const sessionId = made.checkout_url.split("/").at(-1);
+  const fetchFn = async (url) => {
+    assert.match(url, new RegExp(`/v1/checkout/sessions/${sessionId}$`));
+    return Response.json(sessionObject(made));
+  };
+  const result = await reconcilePayments(envWith(db), fetchFn);
+  assert.deepEqual([result.checked, result.credited, result.errors], [1, 1, 0]);
+  assert.equal(balanceMicro(db), 20_000_000, "the lost webhook's credit lands via reconcile");
+  assert.equal(paymentRow(db, made.payment_id).status, "credited");
+  const again = await reconcilePayments(envWith(db), fetchFn);
+  assert.deepEqual([again.checked, again.credited], [0, 0], "settled payments leave the sweep");
+  assert.equal(balanceMicro(db), 20_000_000, "reconcile never credits twice");
+
+  // Expired sessions are marked failed; still-unpaid ones keep waiting;
+  // a Stripe outage counts as an error and changes nothing.
+  const db2 = fakeDb();
+  const expired = await checkout(db2, "pix");
+  const waiting = await checkout(db2, "pix");
+  db2.sqlite.prepare("UPDATE payments SET updated_at = updated_at - 3600").run();
+  const bySession = new Map([
+    [expired.made.checkout_url.split("/").at(-1),
+      { id: expired.made.checkout_url.split("/").at(-1), status: "expired", payment_status: "unpaid" }],
+    [waiting.made.checkout_url.split("/").at(-1),
+      sessionObject(waiting.made, { status: "complete", payment_status: "unpaid" })],
+  ]);
+  const mixed = await reconcilePayments(envWith(db2),
+    async (url) => Response.json(bySession.get(url.split("/").at(-1))));
+  assert.deepEqual([mixed.checked, mixed.failed, mixed.waiting, mixed.credited], [2, 1, 1, 0]);
+  assert.equal(paymentRow(db2, expired.made.payment_id).status, "failed");
+  const down = await reconcilePayments(envWith(db2),
+    async () => Response.json({ error: { type: "api_error" } }, { status: 500 }));
+  assert.deepEqual([down.checked, down.errors], [1, 1]);
+  assert.equal(balanceMicro(db2), 0);
+  // No secret key: the sweep is a no-op.
+  assert.equal((await reconcilePayments({ DB: db2 })).skipped, true);
 });

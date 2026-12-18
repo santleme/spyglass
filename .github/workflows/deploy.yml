@@ -136,6 +136,12 @@ jobs:
           # Worker answers billing_not_configured until the Stripe
           # secrets exist, so this can land before the account does.
           npx wrangler d1 execute spyglass --remote --command="$(cat migrations/0011_stripe_payments.sql)"
+          # 0012: webhook event dedupe + reversal claim. The ALTER is not
+          # idempotent in SQLite, so gate on the column being absent.
+          payment_columns=$(npx wrangler d1 execute spyglass --remote --json --command "SELECT name FROM pragma_table_info('payments')")
+          if ! echo "$payment_columns" | grep -q reversal_claim; then
+            npx wrangler d1 execute spyglass --remote --command="$(cat migrations/0012_stripe_events.sql)"
+          fi
       - run: npx wrangler deploy
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

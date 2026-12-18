@@ -38,12 +38,21 @@ CREATE TABLE IF NOT EXISTS payments (
   status TEXT NOT NULL,
   refunded_minor INTEGER NOT NULL DEFAULT 0,
   reversed_micro INTEGER NOT NULL DEFAULT 0,
+  reversal_claim TEXT,
   credited_at INTEGER,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS payments_user ON payments(user_id, created_at);
 CREATE INDEX IF NOT EXISTS payments_charge ON payments(stripe_charge_id);
+-- Processed Stripe webhook event ids (migration 0012), recorded in the
+-- same batch as their effects so a replayed delivery is a no-op.
+CREATE TABLE IF NOT EXISTS stripe_events (
+  id TEXT PRIMARY KEY,
+  type TEXT NOT NULL,
+  claim TEXT NOT NULL,
+  processed_at INTEGER NOT NULL
+);
 
 -- R2 multipart upload ids are tracked so cancellation, expiration and completion can clean them up.
 CREATE TABLE IF NOT EXISTS multipart_uploads (
