@@ -12,7 +12,7 @@ For each object in a frame, SAM 3 returns:
 
 spyglass keeps detections with a score of 0.5 or higher. Lower scores are dropped. The threshold is recorded in `manifest.json` under `model.score_threshold`.
 
-Each object in `manifest.json` also carries the score's two factors, unrounded: `localization_score` (how well this instance matches the concept), `concept_presence_score` (how likely the concept is present in the frame at all), and their product as `combined_score`; the delivered `score` is that product rounded to 4 decimals. Mask geometry rides along too: `mask_area_px`, `mask_bbox_xyxy`, `mask_bbox_ratio` (mask pixels over its bounding box), `connected_components`, and `box_mask_bbox_iou` (predicted box vs the mask-derived box). These are additive manifest fields; the COCO and YOLO files are unchanged.
+Each object in `manifest.json` also carries the score's two factors, unrounded: `localization_score` (how well this instance matches the concept), `concept_presence_score` (how likely the concept is present in the frame at all), and their product as `combined_score`; the delivered `score` is that product rounded to 4 decimals. Mask geometry rides along too: `mask_area_px`, `mask_bbox_xyxy`, `mask_bbox_ratio` (mask pixels over its bounding box), `connected_components`, and `box_mask_bbox_iou` (predicted box vs the mask-derived box). `geometry_source` says what that geometry describes: `delivered_mask_rle` for COCO (the exact delivered mask), `source_mask` for YOLO, and `source_mask_pre_polygon_conversion` for YOLO-seg — there the delivered polygon is a lossy conversion of the measured mask, and `polygon_conversion` records by how much. These are additive manifest fields; the COCO and YOLO files are unchanged.
 
 ## Which format keeps which data
 

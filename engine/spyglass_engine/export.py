@@ -342,7 +342,22 @@ def coco(classes, records):
 SCORE_FIELDS = ("localization_score", "concept_presence_score", "combined_score")
 
 
-def mask_telemetry(detection, width, height):
+GEOMETRY_SOURCE = {
+    # COCO stores the mask losslessly as RLE: geometry describes the
+    # delivered annotation exactly.
+    "coco": "delivered_mask_rle",
+    # YOLO detection delivers only the box; mask geometry describes
+    # the source mask the box came from, not a delivered mask.
+    "yolo": "source_mask",
+    # YOLO-seg delivers one polygon per instance, a lossy conversion
+    # (holes filled, parts seam-joined, sub-polygon parts dropped;
+    # magnitudes in polygon_conversion). Geometry describes the
+    # source mask BEFORE that conversion, never the polygon.
+    "yolo-seg": "source_mask_pre_polygon_conversion",
+}
+
+
+def mask_telemetry(detection, width, height, fmt="coco"):
     """Per-annotation score factors + mask geometry for the manifest.
 
     Additive telemetry only: COCO/YOLO bytes do not change, and the
@@ -350,25 +365,41 @@ def mask_telemetry(detection, width, height):
     are copied unrounded when the predictor supplied them (None from a
     legacy combined-only call stays None -- unknown, not invented; a
     predictor that supplies no factors at all omits the keys, keeping
-    its manifest byte-identical). Geometry is measured from the exact
-    delivered mask: real pixel area, fill ratio of the mask's own
-    bounding box, 8-connected component count, and IoU between the
-    predicted box (clipped to the image, as exported) and the
-    mask-derived box -- the signals that separate a confident solid
-    instance from a fragmented or box/mask-disagreeing one.
+    its manifest byte-identical). Geometry is measured from the mask:
+    real pixel area, fill ratio of the mask's own bounding box,
+    8-connected component count, and IoU between the predicted box
+    (clipped to the image, as exported) and the mask-derived box --
+    the signals that separate a confident solid instance from a
+    fragmented or box/mask-disagreeing one. `geometry_source` states
+    what that geometry describes per format (see GEOMETRY_SOURCE):
+    only COCO's RLE delivers the measured mask itself; YOLO-seg's
+    polygon is a lossy conversion of it.
     """
     telemetry = {field: detection[field] for field in SCORE_FIELDS
                  if field in detection}
-    mask = detection["mask"].astype(np.uint8)
-    area = int(mask.sum())
-    telemetry["mask_area_px"] = area
-    if not area:
-        telemetry.update({"mask_bbox_xyxy": None, "mask_bbox_ratio": 0.0,
-                          "connected_components": 0, "box_mask_bbox_iou": 0.0})
+    telemetry["geometry_source"] = GEOMETRY_SOURCE[fmt]
+    mask = detection["mask"]
+    # Crop first, count second. Row/column any() finds the mask extent
+    # without materialising a full-frame uint8 copy (measured ~5x
+    # cheaper than astype+boundingRect at 1080p); every later pass
+    # (area, components) runs on the crop only, not the full frame
+    # per object -- at London scale that is the difference between
+    # scanning 34.1B positions once and scanning them three times.
+    cols = np.flatnonzero(mask.any(axis=0))
+    if not len(cols):
+        telemetry.update({"mask_area_px": 0, "mask_bbox_xyxy": None,
+                          "mask_bbox_ratio": 0.0,
+                          "connected_components": 0,
+                          "box_mask_bbox_iou": 0.0})
         return telemetry
-    x0, y0, box_w, box_h = cv2.boundingRect(mask)
+    rows = np.flatnonzero(mask.any(axis=1))
+    x0, x1 = int(cols[0]), int(cols[-1]) + 1
+    y0, y1 = int(rows[0]), int(rows[-1]) + 1
+    box_w, box_h = x1 - x0, y1 - y0
+    crop = mask[y0:y1, x0:x1].astype(np.uint8)
+    area = int(np.count_nonzero(crop))
+    telemetry["mask_area_px"] = area
     mask_box = [x0, y0, x0 + box_w, y0 + box_h]
-    crop = mask[y0:y0 + box_h, x0:x0 + box_w]
     components, _ = cv2.connectedComponents(crop, connectivity=8)
     px0, py0, px1, py1 = clip_box(detection["box"], width, height)
     inter_w = max(0.0, min(px1, mask_box[2]) - max(px0, mask_box[0]))
@@ -377,9 +408,9 @@ def mask_telemetry(detection, width, height):
     union = ((px1 - px0) * (py1 - py0) + box_w * box_h - intersection)
     telemetry.update({
         "mask_bbox_xyxy": mask_box,
-        "mask_bbox_ratio": area / (box_w * box_h),
+        "mask_bbox_ratio": round(area / (box_w * box_h), 6),
         "connected_components": int(components - 1),
-        "box_mask_bbox_iou": intersection / union if union > 0 else 0.0,
+        "box_mask_bbox_iou": round(intersection / union, 6) if union > 0 else 0.0,
     })
     return telemetry
 

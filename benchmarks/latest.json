@@ -1090,7 +1090,32 @@
    },
    "notes": "Honest reading: seam conversion (61.1s) is 75% slower than the naked legacy exporter (34.9s) on this dense synthetic workload -- the earlier 'faster than current' claim compared against an instrumented arm paying accounting production never paid. The 26.2s/2,000 frames (13.1 ms/frame) buys seam-joining every representable part plus exact magnitude accounting and sanitizer judgement; against the instrumented largest-contour arm (83.6s) seam is 27% faster and removes 0 pixels vs 252.8M. Label bytes +61% vs legacy here (+21% real-mask corpus, 2026-12-15 study). approxPolyDP epsilon=0.5 remains benchmark-only. Nearest pair: shipped exact x-sweep 7.4ms on the largest case vs BFMatcher float32 91.7ms and brute 1284.5ms; BFMatcher rejected on exactness (float32 rounds squared distances 100000000/100000001 together), FLANN approximate (2/3 mismatches). Added pixels dominated by synthetic holed template filled in every instrumented variant. Supersedes the performance reading of results/2026-12-16-yolo-seg-polygon-conversion.json (kept immutable). Reproduce: python benchmarks/yolo_seg_polygon_bench.py 2000",
    "source": "results/2026-12-16-yolo-seg-polygon-conversion-legacy-baseline.json"
+  },
+  "score_telemetry_ab": {
+   "code": "PR #140 validation round",
+   "environment": {
+    "provider": "colab",
+    "gpu": "L4",
+    "cpu": 12,
+    "model": "SAM 3 (official, bf16)"
+   },
+   "measured": "2026-12-18",
+   "metrics": {
+    "objects_per_arm": 700,
+    "wall_delta_seconds_12_dense_frames": {
+     "coco": 0.42,
+     "yolo": 0.4,
+     "yolo-seg": 0.48
+    },
+    "mask_telemetry_ms_per_object": 0.58,
+    "vram_peak_gb_both_arms": 6.27,
+    "manifest_bytes_per_object_delta": 459,
+    "exports_byte_identical_all_formats": true,
+    "extrapolated_london_telemetry_seconds": 9.5
+   },
+   "source": "results/2026-12-18-score-telemetry-ab.json",
+   "workload": "12 densest London frames, 8 concepts, A-B-A per format"
   }
  },
- "updated": "2026-12-15"
+ "updated": "2026-12-18"
 }

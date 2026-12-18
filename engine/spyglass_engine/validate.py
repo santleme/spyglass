@@ -235,7 +235,111 @@ def _boxes_match(delivered, repeated, tolerance):
         in zip(delivered, repeated, strict=True))
 
 
-def _manifest_images(output, manifest, classes, issues, count_beyond):
+# What mask geometry in the manifest describes, per format. Mirrors
+# export.GEOMETRY_SOURCE (validate stays cv2-free, so no import; a test
+# pins the two dicts equal). Only COCO RLE delivers the measured mask;
+# YOLO-seg geometry is the source mask before the lossy polygon
+# conversion, and claiming otherwise is a contract error.
+_GEOMETRY_SOURCE = {
+    "coco": "delivered_mask_rle",
+    "yolo": "source_mask",
+    "yolo-seg": "source_mask_pre_polygon_conversion",
+}
+
+_TELEMETRY_FIELDS = ("localization_score", "concept_presence_score",
+                     "combined_score", "mask_area_px", "mask_bbox_xyxy",
+                     "mask_bbox_ratio", "connected_components",
+                     "box_mask_bbox_iou", "geometry_source")
+
+
+def _check_telemetry(obj, fmt, width, height, name, issues):
+    """Score/mask telemetry, when present, must be internally consistent.
+
+    Optional for older datasets (no telemetry at all stays valid), but
+    a partial or self-contradicting block is corruption: mask_bbox
+    inside the image, area within its bbox, ratio == area/bbox area,
+    components between 1 and area, box/mask IoU recomputed from the
+    two boxes, combined == localization x presence, and geometry
+    labelled with what it actually describes for this format.
+    """
+    if not any(field in obj for field in _TELEMETRY_FIELDS):
+        return
+    where = f"{name} manifest object telemetry"
+    for field in ("localization_score", "concept_presence_score",
+                  "combined_score", "mask_bbox_ratio", "box_mask_bbox_iou"):
+        if field in obj and obj[field] is not None and not (
+                _is_number(obj[field]) and 0 <= obj[field] <= 1):
+            issues.error("invalid_telemetry",
+                         f"{where}: {field} {obj[field]!r} is not a finite number in 0..1")
+    for field in ("mask_area_px", "connected_components"):
+        if field in obj and not (_is_int(obj[field]) and obj[field] >= 0):
+            issues.error("invalid_telemetry",
+                         f"{where}: {field} {obj[field]!r} is not a non-negative integer")
+    factors = [obj.get(field) for field in
+               ("localization_score", "concept_presence_score", "combined_score")]
+    # 0.01, not exact: inference runs bf16 autocast, so factors and
+    # product are separately rounded bf16 values (ulp 0.0078 at 1.0);
+    # measured on real SAM 3 output, product-of-factors vs combined
+    # differs by ~6e-4. Corruption (a swapped/invented factor) is
+    # orders of magnitude larger.
+    if all(_is_number(v) for v in factors) and abs(factors[0] * factors[1] - factors[2]) > 0.01:
+        issues.error("invalid_telemetry",
+                     f"{where}: combined_score {factors[2]!r} != localization x presence")
+    expected_source = _GEOMETRY_SOURCE.get(fmt)
+    if "mask_area_px" in obj and obj.get("geometry_source") != expected_source:
+        issues.error("invalid_telemetry",
+                     f"{where}: geometry_source {obj.get('geometry_source')!r} "
+                     f"!= {expected_source!r} for format {fmt!r}")
+    area, components = obj.get("mask_area_px"), obj.get("connected_components")
+    mask_box = obj.get("mask_bbox_xyxy")
+    if _is_int(area) and _is_int(components):
+        if (area == 0) != (components == 0) or components > max(area, 0):
+            issues.error("invalid_telemetry",
+                         f"{where}: connected_components {components} inconsistent "
+                         f"with mask_area_px {area}")
+    if "mask_bbox_xyxy" not in obj:
+        if "mask_area_px" in obj:
+            issues.error("invalid_telemetry", f"{where}: mask_bbox_xyxy missing")
+        return
+    if area == 0:
+        if mask_box is not None or obj.get("mask_bbox_ratio") not in (0, 0.0) \
+                or obj.get("box_mask_bbox_iou") not in (0, 0.0):
+            issues.error("invalid_telemetry",
+                         f"{where}: empty mask must carry null bbox and zero ratio/iou")
+        return
+    if not (isinstance(mask_box, list) and len(mask_box) == 4
+            and all(_is_int(v) for v in mask_box)):
+        issues.error("invalid_telemetry",
+                     f"{where}: mask_bbox_xyxy {mask_box!r} is not four integers")
+        return
+    x0, y0, x1, y1 = mask_box
+    if not (0 <= x0 < x1 <= width and 0 <= y0 < y1 <= height):
+        issues.error("invalid_telemetry",
+                     f"{where}: mask_bbox_xyxy {mask_box} outside {width}x{height} image")
+        return
+    bbox_area = (x1 - x0) * (y1 - y0)
+    if _is_int(area) and not 0 < area <= bbox_area:
+        issues.error("invalid_telemetry",
+                     f"{where}: mask_area_px {area} outside 1..{bbox_area} (its bbox)")
+    ratio = obj.get("mask_bbox_ratio")
+    if _is_int(area) and _is_number(ratio) and abs(ratio - area / bbox_area) > 1e-6:
+        issues.error("invalid_telemetry",
+                     f"{where}: mask_bbox_ratio {ratio!r} != area/bbox_area {area / bbox_area}")
+    box, iou = obj.get("box_xyxy"), obj.get("box_mask_bbox_iou")
+    if _is_number(iou) and isinstance(box, list) and len(box) == 4 \
+            and all(_is_number(v) for v in box):
+        px0, py0 = max(0.0, box[0]), max(0.0, box[1])
+        px1, py1 = min(float(width), box[2]), min(float(height), box[3])
+        inter = (max(0.0, min(px1, x1) - max(px0, x0))
+                 * max(0.0, min(py1, y1) - max(py0, y0)))
+        union = (px1 - px0) * (py1 - py0) + bbox_area - inter
+        expected_iou = inter / union if union > 0 else 0.0
+        if abs(iou - expected_iou) > 1e-6:
+            issues.error("invalid_telemetry",
+                         f"{where}: box_mask_bbox_iou {iou!r} != recomputed {expected_iou}")
+
+
+def _manifest_images(output, manifest, classes, issues, count_beyond, fmt=None):
     """Per-image facts from manifest.json, cross-checked against the files on disk."""
     entries = manifest.get("images")
     if not isinstance(entries, list) or not entries:
@@ -285,19 +389,7 @@ def _manifest_images(output, manifest, classes, issues, count_beyond):
                 continue
             if "score" in obj and not (_is_number(obj["score"]) and 0 <= obj["score"] <= 1):
                 issues.error("invalid_score", f"{name}: score {obj['score']!r} is not a finite number in 0..1")
-            # Additive score/mask telemetry (optional for older datasets):
-            # when present it must be internally sane -- a factor outside
-            # 0..1 or a ratio above 1 is corruption, not a model opinion.
-            for field in ("localization_score", "concept_presence_score",
-                          "combined_score", "mask_bbox_ratio", "box_mask_bbox_iou"):
-                if field in obj and obj[field] is not None and not (
-                        _is_number(obj[field]) and 0 <= obj[field] <= 1):
-                    issues.error("invalid_telemetry",
-                                 f"{name}: {field} {obj[field]!r} is not a finite number in 0..1")
-            for field in ("mask_area_px", "connected_components"):
-                if field in obj and not (_is_int(obj[field]) and obj[field] >= 0):
-                    issues.error("invalid_telemetry",
-                                 f"{name}: {field} {obj[field]!r} is not a non-negative integer")
+            _check_telemetry(obj, fmt, width, height, name, issues)
             box = obj.get("box_xyxy")
             if isinstance(box, list) and len(box) == 4 and all(_is_number(v) for v in box):
                 _check_box([box[0], box[1], box[2] - box[0], box[3] - box[1]], width, height,
@@ -613,7 +705,7 @@ def validate_dataset(output):
     # for YOLO-seg, whose labels carry polygons instead of boxes.
     # COCO/YOLO boxes are judged in the annotation file, once each.
     images = _manifest_images(output, manifest, classes, issues,
-                              count_beyond=fmt == "yolo-seg") if classes else []
+                              count_beyond=fmt == "yolo-seg", fmt=fmt) if classes else []
     counted = None
     if fmt == "coco" and classes:
         counted = _check_coco(output, classes, images, issues)
