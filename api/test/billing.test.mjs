@@ -463,3 +463,120 @@ test("finding 6: reconciliation settles a paid session whose webhook was lost", 
   // No secret key: the sweep is a no-op.
   assert.equal((await reconcilePayments({ DB: db2 })).skipped, true);
 });
+
+// --- Review findings 7-9 + nits (PR #142): checkout abuse/misconfig
+// guards, pinned Stripe API version, strict request shape. ---
+
+test("finding 7: checkout is capped at 10 sessions per account per hour", async () => {
+  const db = fakeDb();
+  const stripe = fakeStripe();
+  for (let i = 0; i < 10; i++)
+    await createCheckout(envWith(db), me, { payment_method: "card" }, stripe.fetchFn);
+  await assert.rejects(
+    createCheckout(envWith(db), me, { payment_method: "card" }, stripe.fetchFn),
+    (error) => error.status === 429 && error.code === "rate_limited"
+      && error.detail?.retry_after_seconds >= 1
+      && error.detail?.headers?.["retry-after"] === String(error.detail.retry_after_seconds));
+  assert.equal(stripe.calls.length, 10, "the refused checkout never reaches Stripe");
+  assert.equal(db.sqlite.prepare("SELECT COUNT(*) AS n FROM payments").get().n, 10,
+    "the refused checkout leaves no payment row");
+  // The window slides: rows older than an hour no longer count.
+  db.sqlite.prepare("UPDATE payments SET created_at = created_at - 3601").run();
+  await createCheckout(envWith(db), me, { payment_method: "card" }, stripe.fetchFn);
+  assert.equal(stripe.calls.length, 11);
+});
+
+test("finding 7: a bad return URL is refused before any payment row exists", async () => {
+  const db = fakeDb();
+  const stripe = fakeStripe();
+  for (const extra of [
+    { BILLING_SUCCESS_URL: "http://evil.example/ok" },
+    { BILLING_CANCEL_URL: "not a url" },
+  ]) {
+    await assert.rejects(
+      createCheckout(envWith(db, extra), me, { payment_method: "pix" }, stripe.fetchFn),
+      (error) => error.status === 503 && error.code === "billing_not_configured");
+  }
+  assert.equal(stripe.calls.length, 0);
+  assert.equal(db.sqlite.prepare("SELECT COUNT(*) AS n FROM payments").get().n, 0,
+    "no orphan pending row for a misconfigured return URL");
+});
+
+test("finding 7: if recording the session id fails, the row is marked checkout_failed", async () => {
+  const db = fakeDb();
+  const failingDb = {
+    ...db,
+    prepare: (sql) => sql.startsWith("UPDATE payments SET stripe_session_id")
+      ? { bind: () => ({ run: async () => { throw new Error("d1 down"); } }) }
+      : db.prepare(sql),
+  };
+  await assert.rejects(
+    createCheckout(envWith(failingDb), me, { payment_method: "card" }, fakeStripe().fetchFn),
+    (error) => error.status === 502 && error.code === "stripe_unavailable");
+  const row = db.sqlite.prepare("SELECT status, stripe_session_id FROM payments").get();
+  assert.deepEqual([row.status, row.stripe_session_id], ["checkout_failed", null],
+    "never a silent pending orphan after Stripe minted a session");
+});
+
+test("finding 7: STRIPE_API_BASE_URL only ever points at loopback", async () => {
+  const db = fakeDb();
+  const stripe = fakeStripe();
+  for (const base of ["https://evil.example", "https://api.stripe.com",
+    "http://127.0.0.1.evil.example", "http://user@127.0.0.1:8789", "not a url"]) {
+    await assert.rejects(
+      createCheckout(envWith(db, { STRIPE_API_BASE_URL: base }), me,
+        { payment_method: "card" }, stripe.fetchFn),
+      (error) => error.status === 503 && error.code === "billing_not_configured", base);
+  }
+  assert.equal(stripe.calls.length, 0, "the secret key is never sent to a non-loopback override");
+  assert.equal(db.sqlite.prepare("SELECT COUNT(*) AS n FROM payments").get().n, 0);
+  const made = await createCheckout(
+    envWith(db, { STRIPE_API_BASE_URL: "http://127.0.0.1:8789" }), me,
+    { payment_method: "card" }, stripe.fetchFn);
+  assert.ok(made.checkout_url);
+  assert.match(stripe.calls[0].url, /^http:\/\/127\.0\.0\.1:8789\/v1\/checkout\/sessions$/);
+});
+
+test("finding 9: every Stripe request pins the API version header", async () => {
+  const db = fakeDb();
+  const { stripe } = await checkout(db, "card");
+  assert.equal(stripe.calls[0].init.headers["stripe-version"], "2026-11-18.endive");
+  // Lookups (webhook resolution / reconcile) pin the same version.
+  const lookups = [];
+  const fetchFn = async (url, init) => {
+    lookups.push({ url, init });
+    return Response.json({ id: "pi_test_1", metadata: {} });
+  };
+  const dispute = event("charge.dispute.created", disputeObject({ payment_intent: "pi_test_1" }));
+  db.sqlite.prepare("UPDATE payments SET stripe_payment_intent_id = NULL").run();
+  await deliver(db, dispute, fetchFn);
+  assert.equal(lookups[0].init.headers["stripe-version"], "2026-11-18.endive");
+});
+
+test("nit: checkout rejects fields outside the published schema", async () => {
+  const db = fakeDb();
+  const stripe = fakeStripe();
+  await assert.rejects(
+    createCheckout(envWith(db), me, { payment_method: "pix", amount_minor: 1 }, stripe.fetchFn),
+    (error) => error.status === 400 && error.code === "bad_billing_method");
+  assert.equal(stripe.calls.length, 0);
+  assert.equal(db.sqlite.prepare("SELECT COUNT(*) AS n FROM payments").get().n, 0);
+});
+
+test("nit: replaying an old partial refund cannot downgrade a refunded payment", async () => {
+  const db = fakeDb();
+  const made = await paidCard(db);
+  const half = event("charge.refunded", refundObject(made, 1000));
+  assert.equal((await deliver(db, half)).debited_micro, 10_000_000);
+  assert.equal(paymentRow(db, made.payment_id).status, "partially_refunded");
+  const full = event("charge.refunded", refundObject(made, 2000));
+  assert.equal((await deliver(db, full)).debited_micro, 10_000_000);
+  assert.equal(paymentRow(db, made.payment_id).status, "refunded");
+  // Same delivery again, and the same partial step under a new event id.
+  assert.equal((await deliver(db, half)).debited_micro, 0);
+  const halfNewId = event("charge.refunded", refundObject(made, 1000));
+  assert.equal((await deliver(db, halfNewId)).debited_micro, 0);
+  assert.equal(paymentRow(db, made.payment_id).status, "refunded",
+    "status only advances; an old partial replay never downgrades it");
+  assert.equal(balanceMicro(db), 0);
+});

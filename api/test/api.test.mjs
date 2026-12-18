@@ -2846,3 +2846,38 @@ test("stripe top-up: checkout opens, webhook credits once, refund debits", async
   assert.ok(history.some((row) => row.kind === "payment" && row.amount === 20_000_000));
   assert.ok(history.some((row) => row.kind === "payment_refund" && row.amount === -20_000_000));
 });
+
+test("stripe hardening: oversized webhook refused; checkout capped and strict", async () => {
+  // Finding 8: the handler refuses from the declared content-length
+  // before reading the body (and bounds the read for chunked bodies).
+  // Wrangler's dev proxy buffers request bodies before forwarding, so
+  // the early refusal cannot be observed through it; what HTTP can
+  // prove here is the refusal itself, with the header check ordered
+  // before the bounded read in the handler.
+  const big = await call("/v1/billing/stripe/webhook", {
+    method: "POST", body: "x".repeat(262_145),
+    headers: { "content-type": "application/json", "stripe-signature": "t=1,v1=00" },
+  });
+  assert.deepEqual([big.status, big.data.error.code], [400, "bad_json"]);
+
+  // Finding 7 + strict schema, over HTTP on a fresh account.
+  const { token } = await account("billing-cap", 0);
+  const extra = await call("/v1/billing/checkout", {
+    method: "POST", token, json: { payment_method: "pix", amount_minor: 1 } });
+  assert.deepEqual([extra.status, extra.data.error.code], [400, "bad_billing_method"],
+    "fields outside the published schema are refused, not ignored");
+  for (let i = 0; i < 10; i++) {
+    const made = await call("/v1/billing/checkout", {
+      method: "POST", token, json: { payment_method: "card" } });
+    assert.equal(made.status, 200, `checkout ${i + 1} of 10`);
+  }
+  const capped = await call("/v1/billing/checkout", {
+    method: "POST", token, json: { payment_method: "card" } });
+  assert.equal(capped.status, 429);
+  assert.equal(capped.data.error.code, "rate_limited");
+  const retryAfter = Number(capped.headers.get("retry-after"));
+  assert.ok(Number.isInteger(retryAfter) && retryAfter >= 1 && retryAfter <= 3600);
+  assert.equal(capped.headers.get("ratelimit-limit"), "10");
+  assert.equal(capped.headers.get("ratelimit-remaining"), "0");
+  assert.equal(capped.data.error.retry_after_seconds, retryAfter);
+});

@@ -287,6 +287,29 @@ const body = async <T>(request: Request): Promise<T> => {
   return value as T;
 };
 
+/** Read a request body as text, giving up (null) past maxBytes instead of
+ *  buffering whatever a public endpoint is sent. */
+async function readBounded(request: Request, maxBytes: number): Promise<string | null> {
+  if (!request.body) return "";
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+  return new TextDecoder().decode(bytes);
+}
+
 async function rateLimit(env: Env, key: string, max: number) {
   // Fixed one-minute windows aligned to the clock: the counter key carries
   // the minute, so the reset is derivable without storing it. Prefixing the
@@ -1331,12 +1354,19 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
   // credited here and only here, when a payment confirms.
   if (path === "/v1/billing/stripe/webhook" && method === "POST") {
     await rateLimit(env, `stripe-webhook:${ip}`, LIMITS.perMinute);
-    const raw = await request.text();
-    if (raw.length > 262_144) throw new Fail(400, "bad_json", "Webhook body too large.");
+    // Refuse an oversized body from its declared length before reading a
+    // byte, and bound the read itself for chunked bodies that declare
+    // none: this endpoint is public, so its memory must never be sized
+    // by whoever connects to it. Real Stripe events are a few KB.
+    const declared = Number(request.headers.get("content-length"));
+    if (Number.isFinite(declared) && declared > 262_144)
+      throw new Fail(400, "bad_json", "Webhook body too large.");
+    const raw = await readBounded(request, 262_144);
+    if (raw === null) throw new Fail(400, "bad_json", "Webhook body too large.");
     try {
       return Response.json(await handleStripeWebhook(env, raw, request.headers.get("stripe-signature")));
     } catch (error) {
-      if (error instanceof BillingFail) throw new Fail(error.status, error.code, error.message);
+      if (error instanceof BillingFail) throw new Fail(error.status, error.code, error.message, error.detail);
       throw error;
     }
   }
@@ -1671,7 +1701,7 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
     try {
       return Response.json(await createCheckout(env, me, input));
     } catch (error) {
-      if (error instanceof BillingFail) throw new Fail(error.status, error.code, error.message);
+      if (error instanceof BillingFail) throw new Fail(error.status, error.code, error.message, error.detail);
       throw error;
     }
   }
