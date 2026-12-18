@@ -4,7 +4,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { nextVersion, planRelease, protectedMain } from "../scripts/cli-release.mjs";
+import {
+  authenticatedFetchEnv, fetchOrigin, nextVersion, planRelease, protectedMain,
+} from "../scripts/cli-release.mjs";
 
 test("CLI release plans follow package changes and recover a partial publish", async (t) => {
   const previous = process.cwd();
@@ -191,4 +193,52 @@ test("protectedMain verifies the ruleset, or the merged source when rules are un
         "GitHub rules/branches/main?per_page=100: HTTP 403: API rate limit exceeded"),
     })),
     /rate limit/);
+});
+
+test("origin fetches authenticate per-fetch and fail closed without a token", (t) => {
+  // No token: refuse before touching the network instead of fetching
+  // anonymously, which a private repository rejects anyway.
+  assert.throws(() => authenticatedFetchEnv(""), /GH_TOKEN is required/);
+  assert.throws(() => fetchOrigin(["--tags", "origin"], ""), /GH_TOKEN is required/);
+
+  // The credential travels only in the child environment, scoped to
+  // github.com, with terminal prompting disabled.
+  const env = authenticatedFetchEnv("test-token");
+  assert.equal(env.GIT_CONFIG_COUNT, "1");
+  assert.equal(env.GIT_CONFIG_KEY_0, "http.https://github.com/.extraheader");
+  assert.equal(env.GIT_TERMINAL_PROMPT, "0");
+  const header = env.GIT_CONFIG_VALUE_0;
+  assert.match(header, /^AUTHORIZATION: basic /);
+  assert.equal(
+    Buffer.from(header.slice("AUTHORIZATION: basic ".length), "base64").toString(),
+    "x-access-token:test-token");
+
+  // Wiring: a real fetch through fetchOrigin brings the tag in, and the
+  // token never lands in .git/config (persist-credentials stays false).
+  const previous = process.cwd();
+  const folder = mkdtempSync(join(tmpdir(), "spyglass-fetch-test-"));
+  t.after(() => {
+    process.chdir(previous);
+    rmSync(folder, { recursive: true, force: true });
+  });
+  const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim();
+  const origin = join(folder, "origin.git");
+  const work = join(folder, "work");
+  git("init", "--quiet", "--bare", "-b", "main", origin);
+  git("init", "--quiet", "-b", "main", work);
+  process.chdir(work);
+  git("config", "user.name", "Release Test");
+  git("config", "user.email", "release@example.test");
+  git("config", "commit.gpgsign", "false");
+  writeFileSync("file.txt", "release");
+  git("add", ".");
+  git("commit", "--quiet", "-m", "chore: release");
+  git("tag", "cli-v9.9.9");
+  git("push", "--quiet", origin, "main", "cli-v9.9.9");
+  git("tag", "-d", "cli-v9.9.9");
+  git("remote", "add", "origin", origin);
+  assert.equal(git("tag", "--list", "cli-v9.9.9"), "");
+  fetchOrigin(["--tags", "origin"], "test-token");
+  assert.notEqual(git("tag", "--list", "cli-v9.9.9"), "");
+  assert.doesNotMatch(git("config", "--list", "--local"), /extraheader|test-token/);
 });
