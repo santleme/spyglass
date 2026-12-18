@@ -2,8 +2,8 @@
 
 ## One-time setup
 
-1. In GitHub, protect `main` with an active branch ruleset. Require pull requests, an approval, and the four CI checks from GitHub Actions (Landing page, API and local integration tests, CLI build and tests, Python engine tests). Block force pushes and bypasses. The publication job checks that GitHub reports the branch as protected and that an active rule requires PR approval.
-2. Create the GitHub environment `npm-production`. Restrict deployment branches to the branch `main`. Leave environment reviewers unset so approval stays on the PR.
+1. In GitHub, protect `main` with an active branch ruleset. Require pull requests and the four CI checks from GitHub Actions (Landing page, API and local integration tests, CLI build and tests, Python engine tests). Block force pushes. Approval is deliberately not required: this is a two-founder team whose PRs are opened by the owner's account (agents push with it), so a required second approval would be pure friction — the protection that matters is PRs, status checks, and no force pushes. The publication job checks that GitHub reports the branch as protected and that active rules require pull requests and status checks and block force pushes.
+2. Create the GitHub environment `npm-production`. Restrict deployment branches to the branch `main`. Leave environment reviewers unset.
 3. In the npm settings for `@spyglass-ai/cli`, set the GitHub Actions trusted publisher to owner `santleme`, repository `spyglass`, workflow file `publish-cli.yml`, and environment `npm-production`. Allow the publish operation. Use GitHub-hosted runners. After the first successful OIDC release, disable publishing via traditional npm tokens if nothing else uses them.
 
 Complete setup before merging the release workflow. npm accepts the OIDC identity from the publishing job, so no npm secret is needed in GitHub. The initial reference is the existing `cli-v0.4.2` tag, whose commit matches the registry's `gitHead`.

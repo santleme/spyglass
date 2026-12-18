@@ -21,7 +21,13 @@ before(async () => {
   runner = createServer((req, res) => {
     let data = "";
     req.on("data", (c) => (data += c));
-    req.on("end", () => { lastJob = JSON.parse(data); res.writeHead(runnerStatus).end(); });
+    req.on("end", () => {
+      lastJob = JSON.parse(data);
+      // "destroy" simulates the lost response: the runner accepted the
+      // job (lastJob holds its secret) but the answer never arrives.
+      if (runnerStatus === "destroy") return req.socket.destroy();
+      res.writeHead(runnerStatus).end();
+    });
   });
   await new Promise((ok, fail) => runner.once("error", fail).listen(8788, "127.0.0.1", ok));
 });
@@ -276,7 +282,9 @@ test("failures and cancellations deliver nothing and cost nothing", async () => 
   assert.equal((await cancel(token, first.id)).data.used_micro, 0);
   assert.equal(await balance(token), 5);
 
-  runnerStatus = 500;
+  // An explicit 4xx from submit proves nothing was spawned (auth and
+  // validation run before the spawn): fail at once, refund, no cap units.
+  runnerStatus = 400;
   const second = (await create(token, "2")).data;
   await upload(token, second.id);
   assert.equal((await start(token, second.id)).data.state, "failed");
@@ -289,6 +297,104 @@ test("failures and cancellations deliver nothing and cost nothing", async () => 
   await call(`/internal/jobs/${third.id}/inputs/a.jpg`, { token: lastJob.secret });
   assert.equal((await cancel(token, third.id)).data.used_micro, 0, "cancelled mid-processing: no dataset, no charge");
   assert.equal(await balance(token), 5);
+});
+
+test("ambiguous dispatch stays queued and the accepted runner still completes it", async () => {
+  const { token } = await account("dispatch-ambiguous", 5);
+  // Both a 5xx and a lost response can mean the runner accepted and
+  // spawned before answering. Neither may settle the job as failed.
+  for (const [key, status] of [["amb-500", 500], ["amb-lost", "destroy"]]) {
+    runnerStatus = status;
+    const job = (await create(token, key)).data;
+    await upload(token, job.id);
+    const started = await start(token, job.id);
+    assert.equal(started.data.state, "queued", `dispatch outcome ${status} is ambiguous, not a failure`);
+    const secret = lastJob.secret;
+    runnerStatus = 202;
+    const done = await call(`/internal/jobs/${job.id}/done`,
+      { method: "POST", token: secret, json: { report: { images: 1, objects: 1 } } });
+    assert.equal(done.status, 200, "the accepted runner's callback still lands");
+    const view = (await call(`/v1/jobs/${job.id}`, { token })).data;
+    assert.equal(view.state, "completed");
+    assert.equal(view.used_micro, 2_000, "charged once, for the delivered work");
+  }
+  assert.equal(await balance(token), 3);
+});
+
+test("settlement sanitizes runner counts before they reach money or usage caps", async () => {
+  const { token } = await account("settle-counts", 1000);
+  const captureUnits = (jobId) =>
+    sqlQuery(`SELECT units FROM ledger WHERE kind = 'capture' AND ref = '${jobId}'`)[0]?.units;
+  // config.frames is 1 for every job here: negative, excessive,
+  // fractional and non-numeric counts all settle as the planned unit,
+  // and the delivered job still completes.
+  for (const [key, images] of [["neg", -5], ["huge", 999_999], ["frac", 1.5], ["str", "3"]]) {
+    const job = (await create(token, key)).data;
+    await upload(token, job.id);
+    await start(token, job.id);
+    const done = await call(`/internal/jobs/${job.id}/done`,
+      { method: "POST", token: lastJob.secret, json: { report: { images, objects: 1 } } });
+    assert.equal(done.status, 200, `images=${JSON.stringify(images)} does not lose the dataset`);
+    const view = (await call(`/v1/jobs/${job.id}`, { token })).data;
+    assert.equal(view.state, "completed");
+    assert.equal(view.used_micro, 2_000, "money settles on the planned unit, never NaN or past the reservation");
+    assert.equal(await captureUnits(job.id), 1, "cap units clamp to the authorized work");
+  }
+  // Discover: an excessive sampled_frames clamps to the planned frames.
+  const { data: discovery } = await call("/v1/jobs", { method: "POST", token,
+    json: { kind: "discover", files: [{ name: "a.jpg", size: 3 }], max_cost_micro: 250_000 },
+    headers: { "idempotency-key": "disc-huge" } });
+  await upload(token, discovery.id);
+  await start(token, discovery.id);
+  const discDone = await call(`/internal/jobs/${discovery.id}/done`, { method: "POST", token: lastJob.secret,
+    json: { report: { kind: "discover", sampled_frames: 999_999, images: 999_999, failures: [],
+      concepts: [{ name: "cat", categories: { animal: 1 }, frames_seen: 1, frame_indices: [0] }] } } });
+  assert.equal(discDone.status, 200, JSON.stringify(discDone.data));
+  assert.equal(await captureUnits(discovery.id), 1, "sampled_frames clamps to the planned frame");
+});
+
+test("failure after processing consumes usage cap but no money; dispatch failure consumes neither", async () => {
+  const { token } = await account("fail-cap", 100);
+  const captureUnits = (jobId) =>
+    sqlQuery(`SELECT units FROM ledger WHERE kind = 'capture' AND ref = '${jobId}'`)[0]?.units;
+  const before = await balanceMicro(token);
+  const job = (await create(token, "ran-failed")).data;
+  await upload(token, job.id);
+  await start(token, job.id);
+  await call(`/internal/jobs/${job.id}/inputs/a.jpg`, { token: lastJob.secret });
+  await call(`/internal/jobs/${job.id}/done`,
+    { method: "POST", token: lastJob.secret, json: { error: "GPU exploded" } });
+  const view = (await call(`/v1/jobs/${job.id}`, { token })).data;
+  assert.equal(view.state, "failed");
+  assert.equal(view.used_micro, 0, "never pay for a failed job");
+  assert.equal(await balanceMicro(token), before, "reservation fully released");
+  assert.equal(await captureUnits(job.id), 1, "but the infrastructure it occupied counts toward caps");
+
+  runnerStatus = 400;
+  const refused = (await create(token, "never-ran")).data;
+  await upload(token, refused.id);
+  assert.equal((await start(token, refused.id)).data.state, "failed");
+  runnerStatus = 202;
+  assert.equal(await captureUnits(refused.id), 0, "nothing spawned, nothing consumed");
+});
+
+test("private responses are no-store, including result bytes and errors", async () => {
+  const { token } = await account("no-store", 5);
+  const job = (await create(token, "ns")).data;
+  await upload(token, job.id);
+  await start(token, job.id);
+  const secret = lastJob.secret;
+  await call(`/internal/jobs/${job.id}/outputs/report.json`, { method: "PUT", token: secret, body: "{}" });
+  await call(`/internal/jobs/${job.id}/done`,
+    { method: "POST", token: secret, json: { report: { images: 1, objects: 1 } } });
+  const download = await call(`/v1/jobs/${job.id}/result/report.json`, { token });
+  assert.equal(download.status, 200);
+  assert.equal(download.headers.get("cache-control"), "no-store", "result bytes are private");
+  assert.equal((await call("/v1/balance", { token })).headers.get("cache-control"), "no-store");
+  assert.equal((await call("/v1/me", { token })).headers.get("cache-control"), "no-store");
+  const error = await call("/v1/jobs/job_nope", { token });
+  assert.equal(error.status, 404);
+  assert.equal(error.headers.get("cache-control"), "no-store", "authenticated errors too");
 });
 
 test("logout revokes the token", async () => {

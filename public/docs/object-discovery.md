@@ -8,7 +8,7 @@ You do not have to name the objects. Point spyglass at a video or images and it 
 spyglass discover ./video.mp4 --max-cost 0.25
 ```
 
-Discovery samples up to 20 frames (about one per minute of video), names the objects in each, and returns the concepts ranked by how many sampled frames they appear in, with their category and example phrases. Ambiguous concepts are verified visually; ones that are not actually present are dropped, and each concept is marked `verified` true or null.
+Discovery samples up to 20 frames (about one per minute of video), names the objects in each, and returns the concepts ranked by how many sampled frames they appear in, with their category and example phrases. Ambiguous concepts are verified visually against the stored sampled frame (kept at full resolution; the captioner itself sees a copy capped at 1024 px on the long side); ones that are not actually present are dropped, and each concept is marked `verified` true or null.
 
 Discovery is a flat $0.25 per execution when it finds objects, sampling up to 20 frames, $0 when it finds nothing, and included by default:
 annotate from the returned `discovery_id` within 24 hours and the fee is refunded, with the

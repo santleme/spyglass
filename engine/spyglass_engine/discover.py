@@ -328,8 +328,11 @@ def discover(inputs, output, caption, extract, max_frames=MAX_SAMPLED_FRAMES, on
     captions all decoded frames in chunks when given (Discoverer.
     caption_batch); per-frame caption timings are then amortized chunk
     times. Without it, frames are captioned one at a time as before.
-    Sampled frames are written to output/frames/ so the API can verify
-    ambiguous concepts against the exact pixels the caption came from.
+    Sampled frames are written to output/frames/ at full resolution
+    (JPEG) so the API can verify ambiguous concepts against the stored
+    frame. The captioner sees a prepared copy capped at 1024 px on the
+    long side, so the verifier's pixels are the fuller originals, not
+    byte-identical to the caption input.
     One frame failing never sinks the job; it is recorded in failures.
     Only frames decoded and prepared for captioning are charged: a file
     that passes header checks but does not decode (truncated JPEG) is a
@@ -378,6 +381,7 @@ def discover(inputs, output, caption, extract, max_frames=MAX_SAMPLED_FRAMES, on
     per_frame_spans = []
     frame_names = []
     sampled = 0
+    decoded = 0
     caption_failed = 0
     with workdir:
         if not selected:
@@ -511,12 +515,13 @@ def discover(inputs, output, caption, extract, max_frames=MAX_SAMPLED_FRAMES, on
                 resolved += 1
                 notify("discovering", resolved, total, frames_failed)
                 continue
-            sampled += 1
+            decoded += 1
             try:
                 image.save(output / name, quality=90)
                 frame_names[index] = name
             except Exception as error:
-                caption_failed += 1
+                # Never reached captioning: a frame failure, not a
+                # caption failure, and not a sampled (charged) frame.
                 failures.append({"source": source, "timestamp": timestamp, "frame": index,
                                  "error": f"{type(error).__name__}: {error}"})
                 frame_names[index] = name if (output / name).exists() else None
@@ -531,20 +536,34 @@ def discover(inputs, output, caption, extract, max_frames=MAX_SAMPLED_FRAMES, on
                 prepared = Discoverer._prepare(image) if caption_batch is not None else image
             except Exception as error:
                 caption_per_frame[index] = time.monotonic() - prepare_started
-                caption_failed += 1
+                # Same as a save failure: preparation is before
+                # captioning, so this is not a caption failure and the
+                # frame is not sampled/charged.
                 failures.append({"source": source, "timestamp": timestamp, "frame": index,
                                  "error": f"{type(error).__name__}: {error}"})
                 frames_failed += 1
                 resolved += 1
                 notify("discovering", resolved, total, frames_failed)
                 continue
+            # Sampled means decoded, saved and prepared — the frame is
+            # about to reach captioning, which is what the charge and
+            # the all-failed guard below are defined over.
+            sampled += 1
             pending.append((index, source, timestamp, prepared))
             del image, prepared
             if len(pending) >= limit:
                 process_pending()
         process_pending()
     if not sampled:
-        raise frames.InputError(f"no frame could be decoded: {failures}")
+        # No frame reached captioning — every selected frame failed to
+        # decode, save or prepare. That is our/input failure, never an
+        # empty scene: fail uncharged instead of returning a successful
+        # empty discovery. No failures dump here either: save/prepare
+        # entries carry raw exception text (see below).
+        if not decoded:
+            raise frames.InputError(f"no frame could be decoded: {failures}")
+        raise frames.InputError(
+            "captioning failed on every frame (no frame reached captioning)")
     if caption_failed >= sampled:
         # Every frame that reached captioning failed there (e.g. GPU OOM):
         # that is our failure, not an empty scene. Fail the job so it
