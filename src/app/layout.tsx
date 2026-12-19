@@ -14,8 +14,8 @@ export const metadata: Metadata = {
   title: "spyglass",
   description: "Turn images and video into labeled datasets by naming what to find. Boxes and masks in COCO and YOLO, from the command line. Private beta.",
   alternates: { canonical: "/", types: { "text/markdown": "/index.md" } },
-  openGraph: { title: "spyglass: let your agent see more", description: "Turn any video into a labeled dataset. Discovery included. Built for AI agents.", url: "/", siteName: "spyglass", type: "website", images: [{ url: "/og-image.png", width: 1200, height: 630, alt: "spyglass: turn any video into a labeled dataset" }] },
-  twitter: { card: "summary_large_image", title: "spyglass: let your agent see more", description: "Turn any video into a labeled dataset. Discovery included. Built for AI agents.", images: ["/og-image.png"] },
+  openGraph: { title: "spyglass: let your agent see more", description: "Turn any video into a labeled dataset. Discovery included. Built for AI agents.", url: "/", siteName: "spyglass", type: "website", images: [{ url: "/og-image-v2.jpg", width: 1200, height: 630, alt: "spyglass: From footage to datasets. A photo of a bald eagle shown raw on the left and annotated by spyglass on the right, with a bounding box and a segmentation mask.", type: "image/jpeg" }] },
+  twitter: { card: "summary_large_image", title: "spyglass: let your agent see more", description: "Turn any video into a labeled dataset. Discovery included. Built for AI agents.", images: [{ url: "/og-image-v2.jpg", width: 1200, height: 630, alt: "spyglass: From footage to datasets. A photo of a bald eagle shown raw on the left and annotated by spyglass on the right, with a bounding box and a segmentation mask." }] },
 };
 
 export const viewport: Viewport = { themeColor: "#3F3DA1" };

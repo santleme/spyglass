@@ -113,7 +113,7 @@ test("home JSON-LD is an honest Organization + SoftwareApplication graph", () =>
   assert.equal(app.applicationCategory, "DeveloperApplication");
   assert.equal(app.operatingSystem, "Linux, macOS, Windows");
   assert.match(app.description, /Private beta/);
-  assert.equal(app.image, "https://spyglass.run/og-image.png");
+  assert.equal(app.image, "https://spyglass.run/og-image-v2.jpg");
   assert.deepEqual(app.publisher, { "@id": org["@id"] });
 
   const offers = Object.fromEntries(app.offers.map((offer) => [offer.name, offer]));
