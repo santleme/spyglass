@@ -61,7 +61,9 @@ const call = async (path, { token, method = "GET", json, body, headers = {} } = 
 // readable; the ledger itself is microdollars.
 async function account(name, imageUnits) {
   const email = `${name}-${run}@example.com`;
-  const { data } = await call("/v1/admin/invites", { method: "POST", token: vars.ADMIN_SECRET, json: { email, balance_usd: (imageUnits ?? 0) * 0.002, ref: email } });
+  // A distinct client IP per account: admin endpoints are rate-limited
+  // per IP, and the suite mints far more accounts than one founder would.
+  const { data } = await call("/v1/admin/invites", { method: "POST", token: vars.ADMIN_SECRET, json: { email, balance_usd: (imageUnits ?? 0) * 0.002, ref: email }, headers: { "cf-connecting-ip": `${name}-${run}` } });
   const invite = data.link.split("#")[1];
   const { data: device } = await call("/v1/auth/device", { method: "POST", headers: { "cf-connecting-ip": name + run } });
   const clientIp = `${name}-${run}`;
@@ -1097,6 +1099,45 @@ test("device-code polling is bounded per client IP", async () => {
   }
   const limited = await call("/v1/auth/token", { method: "POST", json: { device_code: device.device_code }, headers: { "cf-connecting-ip": ip } });
   assertRateLimited(limited, limit);
+});
+
+test("admin endpoints are rate-limited per IP, before authentication", async () => {
+  // Wrong secret / no session on purpose: the bound counts attempts, so
+  // guessing is limited, not only successful admin work. The window is a
+  // fixed clock minute, so allow one rollover: a 429 must arrive within
+  // two windows' worth of attempts, with the 60/min headers.
+  const hammer = async (attempt) => {
+    for (let i = 0; i < 130; i++) {
+      const limited = await attempt();
+      if (limited.status === 429) return limited;
+      assert.equal(limited.status, 401);
+    }
+    assert.fail("no 429 within two rate-limit windows");
+  };
+  const ip = `admin-api-${run}`;
+  const limitedApi = await hammer(() => call("/v1/admin/invites", {
+    method: "POST", token: "wrong", json: {}, headers: { "cf-connecting-ip": ip },
+  }));
+  assertRateLimited(limitedApi, 60);
+  const approveIp = `admin-approve-${run}`;
+  const limitedApprove = await hammer(async () => {
+    const response = await fetch(API + "/admin/approve", {
+      method: "POST", redirect: "manual",
+      headers: { "cf-connecting-ip": approveIp },
+      body: new URLSearchParams({ email: "a@example.com", balance_usd: "1" }),
+    });
+    const text = await response.text();
+    let data = text;
+    try { data = JSON.parse(text); } catch {}
+    return { status: response.status, data, headers: response.headers };
+  });
+  assertRateLimited(limitedApprove, 60);
+  // A different IP is a different budget: the founder is not locked out
+  // by someone else's guessing.
+  assert.equal((await call("/v1/admin/invites", {
+    method: "POST", token: "wrong", json: {},
+    headers: { "cf-connecting-ip": `admin-other-${run}` },
+  })).status, 401);
 });
 
 test("per-IP auth limits carry retry headers, and plain errors keep their shape", async () => {

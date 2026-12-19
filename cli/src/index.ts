@@ -3,7 +3,7 @@
  *  (agents and scripts never get human text); --no-json forces text. In JSON mode progress is JSON
  *  Lines on stderr and errors are one JSON object on stdout with code, hint and next command.
  *  Exit: 0 ok, 1 failed, 2 usage, 3 auth, 4 cost, 5 not finished. */
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { createReadStream, createWriteStream, readFileSync, rmSync } from "node:fs";
 import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
@@ -88,7 +88,6 @@ const apiUrl = async () => {
   return url.origin;
 };
 const jsonMode = () => program.opts().json ?? !process.stdout.isTTY;
-const note = (message: string) => process.stderr.write(terminalLines([message]));
 let drawing: Progress | undefined;
 /** The job this command is waiting on, so an interrupt can say what happens to it. */
 let waiting: string | undefined;
@@ -310,6 +309,14 @@ async function fetchLink(link: string) {
 
 async function collect(input: string) {
   if (/^https?:\/\//i.test(input)) return fetchLink(input);
+  // A symlink named directly is refused, not followed: what would be
+  // uploaded is the target's bytes under the link's name, which is never
+  // what the approved file list showed. (Inside a folder, symlinks are
+  // already ignored — only regular files are collected.) Pass the real
+  // file or folder instead.
+  const link = await lstat(input).catch(() => null);
+  if (link?.isSymbolicLink())
+    throw new CliError(`Input is a symlink, refusing to follow it: ${input}. Pass the real file or folder it points to.`, 2, "bad_input");
   const info = await stat(input).catch(() => { throw new CliError(`No such file or directory: ${input}`, 2, "bad_input"); });
   let paths = [input];
   if (info.isDirectory()) {

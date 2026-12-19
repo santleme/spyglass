@@ -966,13 +966,20 @@ const sequence = (key: string) => {
 // text, so the arguments are placeholders, never values: the type only
 // admits ? or ?N, and real values always travel through .bind().
 type SqlPlaceholder = "?" | `?${number}`;
+// The type is erased at runtime, so re-check it where fragments are built:
+// a caller that bypasses the compiler (a cast, plain JS) must not be able
+// to interpolate anything but a placeholder into query text.
+const sqlPlaceholder = (value: SqlPlaceholder): SqlPlaceholder => {
+  if (!/^\?\d*$/.test(value)) throw new Error(`Not a SQL placeholder: ${JSON.stringify(value)}`);
+  return value;
+};
 // SQL form of "a later attempt in this sequence exists", for atomic guards.
 // Inert for non-sequence keys (attempt 999 exceeds any two-digit suffix).
 const laterAttempt = (user: SqlPlaceholder, base: SqlPlaceholder, attempt: SqlPlaceholder) =>
-  `EXISTS (SELECT 1 FROM jobs s WHERE s.user_id = ${user} AND substr(s.request_key, 1, 65) = ${base} || '-'
+  `EXISTS (SELECT 1 FROM jobs s WHERE s.user_id = ${sqlPlaceholder(user)} AND substr(s.request_key, 1, 65) = ${sqlPlaceholder(base)} || '-'
     AND length(substr(s.request_key, 66)) BETWEEN 1 AND 2
     AND substr(s.request_key, 66) NOT GLOB '*[^0-9]*'
-    AND CAST(substr(s.request_key, 66) AS INTEGER) > ${attempt})`;
+    AND CAST(substr(s.request_key, 66) AS INTEGER) > ${sqlPlaceholder(attempt)})`;
 
 async function attemptJob(env: Env, userId: string, key: string, resumeSequence = false): Promise<Job | null> {
   const exact = await env.DB.prepare("SELECT * FROM jobs WHERE user_id = ? AND request_key = ?").bind(userId, key).first<Job>();
@@ -1438,6 +1445,10 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
     const signedIn = session !== "" && await secretEqual(cookie(request, "spyglass_admin") ?? "", session);
     if (path === "/admin" && method === "GET") return signedIn ? adminPage(env) : html(LOGIN);
     if (method !== "POST") throw new Fail(404, "not_found", "Unknown page.");
+    // Defense in depth, counted before the session check so unauthenticated
+    // approve attempts are bounded too. 60/min/IP is far above a founder
+    // working the form, far below a grant flood or cookie guessing loop.
+    if (path === "/admin/approve") await rateLimit(env, `admin-approve:${ip}`, 60);
     const form = await parseForm(request);
     if (path === "/admin") {
       await rateLimit(env, `admin:${ip}`, 10);
@@ -1496,6 +1507,9 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
   // Beta administration: create users and grant free balance. Paid
   // top-ups go through Stripe Checkout above; grants stay admin-only.
   if (path.startsWith("/v1/admin/") && method === "POST") {
+    // Same bound as /admin/approve, counted before the secret check so
+    // guessing the admin secret is rate-limited, not just using it.
+    await rateLimit(env, `admin-api:${ip}`, 60);
     if (!env.ADMIN_SECRET || !await secretEqual(bearer(request), env.ADMIN_SECRET)) throw new Fail(401, "not_authenticated", "Admin only.");
     const input = await body<{ email?: string | null; user_id?: string; balance_usd?: number; credits?: number; ref: string; existing_account?: boolean }>(request);
     if (input.credits !== undefined)
@@ -1820,13 +1834,13 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
     // Caps read the durable ledger, not jobs: retention purges terminal job
     // rows after ~24h, long before the 30-day window closes. A reservation
     // counts its captured units once settled, its reserved units until then.
-    const spentSince = (at: SqlPlaceholder) => `(SELECT COALESCE(SUM(COALESCE((SELECT c.units FROM ledger c WHERE c.ref = r.ref AND c.kind = 'capture'), r.units)), 0) FROM ledger r WHERE r.kind = 'reservation' AND r.unit = 'micro_usd' AND r.user_id = ?1 AND r.at > ${at})`;
-    const spentGlobalSince = (at: SqlPlaceholder) => `(SELECT COALESCE(SUM(COALESCE((SELECT c.units FROM ledger c WHERE c.ref = r.ref AND c.kind = 'capture'), r.units)), 0) FROM ledger r WHERE r.kind = 'reservation' AND r.unit = 'micro_usd' AND r.at > ${at})`;
+    const spentSince = (at: SqlPlaceholder) => `(SELECT COALESCE(SUM(COALESCE((SELECT c.units FROM ledger c WHERE c.ref = r.ref AND c.kind = 'capture'), r.units)), 0) FROM ledger r WHERE r.kind = 'reservation' AND r.unit = 'micro_usd' AND r.user_id = ?1 AND r.at > ${sqlPlaceholder(at)})`;
+    const spentGlobalSince = (at: SqlPlaceholder) => `(SELECT COALESCE(SUM(COALESCE((SELECT c.units FROM ledger c WHERE c.ref = r.ref AND c.kind = 'capture'), r.units)), 0) FROM ledger r WHERE r.kind = 'reservation' AND r.unit = 'micro_usd' AND r.at > ${sqlPlaceholder(at)})`;
     // A discovery backs one live or completed annotate job. Failed and
     // cancelled attempts free the link for a retry; the refund itself is
     // exactly-once via UNIQUE(ref, kind), so reuse cannot double-credit.
     const linkTaken = (user: SqlPlaceholder, link: SqlPlaceholder, refund: SqlPlaceholder) =>
-      `(EXISTS (SELECT 1 FROM jobs j WHERE j.user_id = ${user} AND json_extract(j.config, '$.included_discovery_job') = ${link} AND j.state IN ('uploading','queued','processing','completed')) OR (${refund} IS NULL AND 0))`;
+      `(EXISTS (SELECT 1 FROM jobs j WHERE j.user_id = ${sqlPlaceholder(user)} AND json_extract(j.config, '$.included_discovery_job') = ${sqlPlaceholder(link)} AND j.state IN ('uploading','queued','processing','completed')) OR (${sqlPlaceholder(refund)} IS NULL AND 0))`;
     const linkId = config.included_discovery_job ?? null;
     const refundRef = linkId && `discovery-refund:${linkId}`;
     // One statement decides: balance, global caps, concurrency, the discovery
@@ -2268,7 +2282,7 @@ export default {
     // inputs; a classic linked annotate uploaded its own copy.
     const assetInUse = (id: "jobs.id", cutoff: SqlPlaceholder) =>
       `EXISTS (SELECT 1 FROM jobs a WHERE json_extract(a.config, '$.asset_job') = ${id}
-         AND (a.state IN ('uploading','queued','processing') OR a.updated_at >= ${cutoff}))`;
+         AND (a.state IN ('uploading','queued','processing') OR a.updated_at >= ${sqlPlaceholder(cutoff)}))`;
     const cutoff = now() - RETENTION;
     // Drop private caption evidence on its own schedule. An asset-linked
     // annotate may still need the discovery's inputs, but never its evidence.

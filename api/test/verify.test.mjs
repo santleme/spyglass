@@ -233,3 +233,18 @@ test("verifier rejections alone cannot overflow the evidence budget", async () =
     `evidence is ${JSON.stringify(report.evidence).length} chars`);
   assert.ok(report.evidence.degradation.dropped.includes("verifier_rejections"));
 });
+
+test("the 0.05 threshold is exclusive below, present at and above", async () => {
+  // Semantics pinned at the boundary: probability < 0.05 is absent
+  // (dropped when every candidate frame agrees), >= 0.05 is present.
+  for (const [probability, kept] of [[0.049, false], [0.05, true], [0.051, true]]) {
+    const report = { concepts: [
+      { name: "chicken wing", categories: { food: 1 }, frames_seen: 1, frame_indices: [0] },
+    ] };
+    await verifyConcepts(
+      { run: async () => ({ answers: { q0: { noul: probability } } }) }, report, frame);
+    assert.deepEqual(report.concepts.map((c) => [c.name, c.verified]),
+      kept ? [["chicken wing", true]] : [],
+      `${probability} ${kept ? "keeps and verifies" : "drops"} the concept`);
+  }
+});

@@ -34,7 +34,8 @@ export interface BillingEnv {
   STRIPE_SECRET_KEY?: string;
   STRIPE_WEBHOOK_SECRET?: string;
   /** Test seam only; production leaves this unset (api.stripe.com).
-   *  When set it must be a loopback origin — see stripeBase(). */
+   *  When set it must be a loopback origin, and plain http only with a
+   *  test-mode key — see stripeBase(). */
   STRIPE_API_BASE_URL?: string;
   BILLING_SUCCESS_URL?: string;
   BILLING_CANCEL_URL?: string;
@@ -328,8 +329,11 @@ async function findPayment(env: BillingEnv, object: StripeObject): Promise<Payme
  * override exists only so tests can point at a fake Stripe on this
  * machine, so it is locked to a bare loopback origin: a stray or hostile
  * STRIPE_API_BASE_URL in production can never redirect the secret key
- * (sent as the Authorization header) to another host. Anything else is
- * a misconfiguration and billing refuses, exactly like a bad return URL.
+ * (sent as the Authorization header) to another host. Plain http is
+ * narrower still — test-mode keys only (sk_test_/rk_test_) — so a live
+ * key is never sent over a plaintext override, even to loopback.
+ * Anything else is a misconfiguration and billing refuses, exactly like
+ * a bad return URL.
  */
 function stripeBase(env: BillingEnv): string {
   const configured = env.STRIPE_API_BASE_URL?.trim();
@@ -343,6 +347,9 @@ function stripeBase(env: BillingEnv): string {
       !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) ||
       url.username || url.password || url.search || url.hash ||
       (url.pathname !== "" && url.pathname !== "/"))
+    throw new BillingFail(503, "billing_not_configured", "Payments are misconfigured. No charge was made.");
+  const key = env.STRIPE_SECRET_KEY?.trim() ?? "";
+  if (url.protocol === "http:" && !key.startsWith("sk_test_") && !key.startsWith("rk_test_"))
     throw new BillingFail(503, "billing_not_configured", "Payments are misconfigured. No charge was made.");
   return url.origin;
 }

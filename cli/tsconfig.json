@@ -1,1 +1,1 @@
-{ "compilerOptions": { "target": "es2022", "module": "nodenext", "strict": true, "outDir": "dist", "rootDir": "src", "types": ["node"], "skipLibCheck": true }, "include": ["src"] }
+{ "compilerOptions": { "target": "es2022", "module": "nodenext", "strict": true, "noUnusedLocals": true, "noUnusedParameters": true, "outDir": "dist", "rootDir": "src", "types": ["node"], "skipLibCheck": true }, "include": ["src"] }

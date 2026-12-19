@@ -537,6 +537,28 @@ test("finding 7: STRIPE_API_BASE_URL only ever points at loopback", async () => 
   assert.match(stripe.calls[0].url, /^http:\/\/127\.0\.0\.1:8789\/v1\/checkout\/sessions$/);
 });
 
+test("a plaintext loopback override never carries a live key", async () => {
+  const db = fakeDb();
+  const stripe = fakeStripe();
+  // http loopback is the fake-Stripe seam and only ever carries a
+  // test-mode key: a live (or unrecognised) key over plaintext is a
+  // misconfiguration, refused before any payment row or request.
+  for (const key of ["sk_live_unit", "rk_live_unit", "not_a_stripe_key"]) {
+    await assert.rejects(
+      createCheckout(envWith(db, {
+        STRIPE_SECRET_KEY: key, STRIPE_API_BASE_URL: "http://127.0.0.1:8789",
+      }), me, { payment_method: "card" }, stripe.fetchFn),
+      (error) => error.status === 503 && error.code === "billing_not_configured", key);
+  }
+  assert.equal(stripe.calls.length, 0, "the live key is never sent over http");
+  assert.equal(db.sqlite.prepare("SELECT COUNT(*) AS n FROM payments").get().n, 0);
+  // A restricted test key is still a test key: the seam keeps working.
+  const made = await createCheckout(
+    envWith(db, { STRIPE_SECRET_KEY: "rk_test_unit", STRIPE_API_BASE_URL: "http://[::1]:8789" }),
+    me, { payment_method: "card" }, stripe.fetchFn);
+  assert.ok(made.checkout_url);
+});
+
 test("finding 9: every Stripe request pins the API version header", async () => {
   const db = fakeDb();
   const { stripe } = await checkout(db, "card");

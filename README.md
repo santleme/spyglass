@@ -14,6 +14,18 @@ npm install && npm run dev     # landing page on http://localhost:3000; see .env
 npm run lint && npm run build
 ```
 
+## Run everything locally
+
+Order: engine first (it is the runner the API dispatches to), then the API, then the CLI against it; the
+landing page is independent and can run any time.
+
+1. Engine — [`engine/README.md`](engine/README.md): local CPU run and tests, no GPU or cost.
+2. API — [`api/README.md`](api/README.md): `npm ci`, fill `api/.dev.vars` from `.dev.vars.example`
+   (`RUNNER_URL` points at the engine runner), then `npm run dev -- --local --port 8787`.
+3. CLI — [`cli/README.md`](cli/README.md): `npm ci && npm test` for development; point a built CLI at the
+   local API with `SPYGLASS_API=http://127.0.0.1:8787`.
+4. Landing — `npm install && npm run dev` above (http://localhost:3000).
+
 Local verification is split by component: `npm run test:api` starts a local Wrangler/D1 integration fixture,
 `npm run test:cli` builds and tests the CLI, and `npm run test:engine` runs the CPU-only Python tests (requires
 its development dependencies and ffmpeg); `npm run test:all` runs all four suites in sequence (each

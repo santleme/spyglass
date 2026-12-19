@@ -251,3 +251,62 @@ test("zero-object datasets settle at $0 on every surface that states settlement"
   // produced counts set the charge only when something was found.
   assert.match(flat("public/docs/dataset-generation.md"), /unless the dataset has zero objects, which settles at \$0/);
 });
+
+test("every surface that cites the top-up package states the TOPUP_PACKAGE prices", () => {
+  // The package is one prepaid bundle priced per rail in TOPUP_PACKAGE:
+  // Pix in BRL, card in USD, crediting a fixed dollar balance. Every
+  // surface that mentions topup with a price must state those numbers —
+  // presence of both rails, and absence of any other R$ amount or
+  // by-card amount on the surface.
+  const source = read("api/src/pricing.ts");
+  const block = source.match(/export const TOPUP_PACKAGE = \{([^}]*)\}/);
+  assert.ok(block, "api/src/pricing.ts no longer declares TOPUP_PACKAGE as one object; update this guard");
+  const field = (name) => {
+    const match = block[1].match(new RegExp(`${name}:\\s*([0-9][0-9_]*)`));
+    assert.ok(match, `TOPUP_PACKAGE.${name} is gone; update this guard`);
+    return Number(match[1].replaceAll("_", ""));
+  };
+  const pixBrl = field("pix_amount_minor") / 100;
+  const cardUsd = field("card_amount_minor") / 100;
+  const creditUsd = field("credit_micro") / 1_000_000;
+  assert.equal(pixBrl, 99, "TOPUP_PACKAGE Pix price moved from the confirmed R$99; update the surfaces with it");
+  assert.equal(cardUsd, 20, "TOPUP_PACKAGE card price moved from the confirmed US$20; update the surfaces with it");
+  assert.equal(creditUsd, 20, "TOPUP_PACKAGE credit moved from US$20 of balance; update the surfaces with it");
+
+  // Discovered by searching for topup/top-up across the public and CLI
+  // surfaces: these are the ones that cite the package price.
+  const surfaces = [
+    "public/pricing.md",
+    "public/docs/pricing.md",
+    "public/docs/faq.md",
+    "public/docs/cli-reference.md",
+    "public/docs/api-reference.md",
+    "public/skill.md",
+    "cli/SKILL.md",
+    "cli/src/help.ts",
+    "cli/README.md",
+    "public/openapi.json",
+    "public/llms.txt",
+    "public/index.md",
+    "src/app/page.tsx",
+    "src/components/cost-estimator.tsx",
+    "README.md",
+  ];
+  for (const page of surfaces) {
+    const text = flat(page);
+    assert.match(text, /topup|top-up|top up|billing\/checkout|prepaid balance package/i, `${page} no longer cites top-ups; drop it from this guard deliberately`);
+    const pixAmounts = [...text.matchAll(/R\$([0-9]+(?:\.[0-9]+)?)/g)].map((m) => Number(m[1]));
+    assert.ok(pixAmounts.length > 0, `${page} cites top-ups without the R$${pixBrl} Pix price`);
+    for (const amount of pixAmounts)
+      assert.equal(amount, pixBrl, `${page} states R$${amount} for Pix; TOPUP_PACKAGE charges R$${pixBrl}`);
+    // The card price is stated as "US$20 by card" almost everywhere; the
+    // machine-readable pricing page states it as the Card (USD) table cell.
+    const cardAmounts = [...text.matchAll(/(?:US\$|\$)([0-9]+(?:\.[0-9]+)?) by card/g)].map((m) => Number(m[1]));
+    if (page === "public/pricing.md")
+      cardAmounts.push(...[...text.matchAll(/\| \$([0-9]+\.[0-9]+) of balance \| R\$[0-9.]+ \| \$([0-9]+\.[0-9]+) \|/g)]
+        .map((m) => Number(m[2])));
+    assert.ok(cardAmounts.length > 0, `${page} cites top-ups without the US$${cardUsd} card price`);
+    for (const amount of cardAmounts)
+      assert.equal(amount, cardUsd, `${page} states US$${amount} by card; TOPUP_PACKAGE charges US$${cardUsd}`);
+  }
+});

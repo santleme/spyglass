@@ -14,7 +14,7 @@
 # paths against the last actual deployment of this branch gets both right.
 set -u
 
-SITE_PATHS="src public package.json package-lock.json next.config.ts next.config.js next.config.mjs tsconfig.json vercel.json .github/workflows/vercel.yml scripts/vercel-triage.sh scripts/vercel-prev-deployed.sh"
+SITE_PATHS="src public package.json package-lock.json next.config.ts next.config.js next.config.mjs tsconfig.json vercel.json .vercelignore .github/workflows/vercel.yml scripts/vercel-triage.sh scripts/vercel-prev-deployed.sh"
 PREV="${1:-}"
 HEAD_SHA="$(git rev-parse HEAD)"
 

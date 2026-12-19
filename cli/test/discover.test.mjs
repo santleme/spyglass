@@ -179,6 +179,30 @@ test("a dangling output parent symlink is rejected before creating a job", async
   }
 });
 
+test("a symlink named directly as input is refused, never followed", async (t) => {
+  if (process.platform === "win32") return t.skip("creating symlinks needs Windows privileges");
+  const folder = await mkdtemp(join(tmpdir(), "spyglass-link-"));
+  const link = join(folder, "linked.jpg");
+  await symlink(input, link);
+  const beforeRequests = estimateRequests.length, beforeUploads = uploads, beforeJobs = jobs.size;
+  try {
+    const result = await run(["estimate", link, "--objects", "cat"]);
+    assert.equal(result.code, 2, result.stdout + result.stderr);
+    assert.match(result.stdout + result.stderr, /symlink/i);
+    assert.equal(estimateRequests.length, beforeRequests, "nothing reaches the API");
+    assert.equal(uploads, beforeUploads);
+    assert.equal(jobs.size, beforeJobs);
+    // A symlinked folder is refused the same way, not read through.
+    const dirLink = join(folder, "linked-dir");
+    await symlink(folder, dirLink, "dir");
+    const viaDir = await run(["estimate", dirLink, "--objects", "cat"]);
+    assert.equal(viaDir.code, 2, viaDir.stdout + viaDir.stderr);
+    assert.match(viaDir.stdout + viaDir.stderr, /symlink/i);
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+});
+
 test("estimate sends filenames, sizes, class names and settings, but neither media nor a job", async () => {
   const beforeRequests = estimateRequests.length, beforeUploads = uploads, beforeJobs = jobs.size;
   const result = await run(["estimate", input, "--objects", "car,bus", "--format", "yolo", "--frames", "30"]);
