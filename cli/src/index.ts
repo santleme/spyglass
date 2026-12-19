@@ -30,8 +30,8 @@ const program = new Command();
 const HINTS: Record<string, { hint: string; next?: string }> = {
   not_authenticated: { hint: "No valid token for this API.", next: "spyglass join <invite link>" },
   bad_invite: { hint: "The invite link is invalid, expired or already used; ask for a new one." },
-  insufficient_balance: { hint: "Balance is below the job maximum. Lower --frames, or top up with spyglass topup --pix or spyglass topup --card (the payer completes the checkout; payments may not be enabled yet).", next: "spyglass balance" },
-  billing_not_configured: { hint: "Payments are not enabled on this deployment yet, so no checkout was created and nothing was charged. Balance still comes from invites; do not retry until the team enables payments.", next: "spyglass balance" },
+  insufficient_balance: { hint: "Balance is below the job maximum. Lower --frames, or top up with spyglass topup --pix or spyglass topup --card (the payer completes the checkout).", next: "spyglass balance" },
+  billing_not_configured: { hint: "Payments are not enabled on this deployment, so no checkout was created and nothing was charged; do not retry in a loop. Report it and check the balance instead.", next: "spyglass balance" },
   stripe_unavailable: { hint: "The payment provider could not create the checkout; nothing was charged. Wait and run the same topup command again.", next: "spyglass balance" },
   over_max_cost: { hint: "The job would exceed --max-cost. Re-estimate, then raise the cap only with the user's approval.", next: "spyglass estimate <input> --objects <list>" },
   upgrade_required: { hint: "This CLI speaks the old credit unit. Upgrade: npm install -g @spyglass-ai/cli@latest." },

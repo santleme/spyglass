@@ -5,9 +5,10 @@ more than you authorize.**
 
 spyglass is priced in dollars. Video is **$0.10 per minute** at 1 frame per
 second ($6.00 per hour); images are **$2.00 per 1,000**. Object discovery is
-included with annotation. The service is in private beta with no payments
-yet: invites grant **$20.00 of free processing balance by default** (an
-individual invite may grant a different amount).
+included with annotation. The service is in private beta, by invitation:
+invites grant **$20.00 of free processing balance by default** (an
+individual invite may grant a different amount), and beta accounts can buy
+more balance (below).
 
 ## How charging works
 
@@ -82,6 +83,22 @@ Then run `annotate` with a ceiling at or above that number:
 ```bash
 spyglass annotate ./video.mp4 --objects "hand" --frames 200 --max-cost 0.50
 ```
+
+## Adding balance
+
+When the free balance runs low, a beta account can buy **$20.00 of balance**
+at a time: **R$99 by Pix** or **US$20 by card**, through Stripe Checkout.
+
+```bash
+spyglass topup --pix    # Pix, charged in BRL
+spyglass topup --card   # card, charged in USD
+```
+
+The command prints a checkout link. The person paying opens it and completes
+the payment; an agent should hand over the link, never pay for the user.
+Opening the link adds nothing — the balance lands when the payment confirms,
+and Pix confirms asynchronously, so check with `spyglass balance` before
+starting the job that needed it.
 
 ## Check your balance
 

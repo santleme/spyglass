@@ -1,6 +1,6 @@
 # spyglass
 
-Annotate images and videos by naming what to find. Private beta, by invitation, no payments yet.
+Annotate images and videos by naming what to find. Private beta, by invitation; invited accounts can top up balance (US$20 for R$99 by Pix or US$20 by card).
 
 | Folder | What it is | Runs on |
 |---|---|---|

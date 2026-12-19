@@ -1,9 +1,9 @@
-# Stripe top-ups — sandbox runbook
+# Stripe top-ups — runbook
 
 Paid balance top-ups through hosted Stripe Checkout: Pix in BRL, card in
 USD, one package (US$20 of balance; prices are the `TOPUP_PACKAGE`
-constants in `src/pricing.ts` — proposed R$99 Pix / US$20 card, to be
-confirmed by the founders before live payments). The balance is credited
+constants in `src/pricing.ts` — R$99 Pix / US$20 card, confirmed by the
+founders; live since 2026-12-18). The balance is credited
 only by the signature-verified webhook when a payment confirms, never by
 the checkout redirect.
 
@@ -111,14 +111,20 @@ exists near the Worker:
 The automated suite (`npm test` in `api/`) covers all of this against a
 fake Stripe; the sandbox pass above proves the real Stripe shapes.
 
-## 3. Go live (founder decision)
+## 3. Go live (done 2026-12-18)
+
+Prices confirmed (R$99 Pix / US$20 card), live webhook endpoint created at
+`https://api.spyglass.run/v1/billing/stripe/webhook` pinned to API version
+`2026-11-18.endive` with the event list above, and both production secrets
+set on the Worker (restricted key for `STRIPE_SECRET_KEY`). Proof: an
+unsigned webhook POST answers `400 bad_signature`, not
+`503 billing_not_configured`. The steps below are the record of how, for a
+future account swap:
 
 1. Confirm the package prices in `src/pricing.ts` (`TOPUP_PACKAGE`) —
    especially the BRL Pix price against the current exchange rate.
-2. Create the **live** webhook endpoint with the same event list at
-   `https://api.spyglass.run/v1/billing/stripe/webhook`, pinned to API
-   version `2026-11-18.endive`, and record the pinned version here:
-   _live endpoint api_version: (fill in at creation)_.
+2. Create the **live** webhook endpoint with the same event list, pinned to
+   API version `2026-11-18.endive`, and record the pinned version here.
 3. Set production secrets (values never in git or chat):
 
    ```bash

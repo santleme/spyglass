@@ -28,7 +28,7 @@ Do not upload patient information, or anything you are not allowed to share. spy
 
 ## How do I pay?
 
-spyglass is in private beta. There are no payments yet. See [Pricing](/docs/pricing).
+spyglass is in private beta, by invitation. Invites include $20 of free balance. To buy $20 more, run `spyglass topup --pix` (R$99, Pix in BRL) or `spyglass topup --card` (US$20 by card) and open the Stripe Checkout link it prints; the balance lands when the payment confirms. See [Pricing](/docs/pricing).
 
 ## Which formats can I export?
 

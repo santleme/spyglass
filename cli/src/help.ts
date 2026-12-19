@@ -60,7 +60,7 @@ const TEXT: Record<string, { summary: string; description?: string; after?: stri
   balance: { summary: "your dollar balance" },
   topup: {
     summary: "add balance by Pix or card",
-    description: "Add prepaid balance: prints a hosted Stripe Checkout link for one balance package, Pix charged in BRL or card in USD — choose exactly one. Opening the link credits nothing; the balance lands when the payment confirms (Pix confirms asynchronously), then spyglass balance shows it. Only works when payments are enabled on the deployment; until then it answers billing_not_configured and charges nothing.",
+    description: "Add prepaid balance: prints a hosted Stripe Checkout link for one balance package — $20 of balance for R$99 by Pix (BRL) or US$20 by card (USD); choose exactly one. The person paying opens the link; opening it credits nothing. The balance lands when the payment confirms (Pix confirms asynchronously), then spyglass balance shows it.",
     after: examples([
       "spyglass topup --pix",
       "spyglass topup --card",

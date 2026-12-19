@@ -1,9 +1,8 @@
 # Pricing
 
-spyglass is in **private beta, by invitation only**. There are **no payments
-and no checkout** yet: you cannot buy balance or pay by card. Invited accounts
-receive free processing balance (below), and every price on this page is
-charged against that balance.
+spyglass is in **private beta, by invitation only** — there is no public
+sign-up. Invited accounts receive free processing balance (below) and can buy
+more (see Top-ups); every price on this page is charged against that balance.
 
 **Know the cost before you run. Never pay for failed jobs. Never spend more
 than you authorize.**
@@ -52,7 +51,7 @@ after queueing (queued or processing).
    grant a different amount, so your balance is whatever your invite
    granted. This is not a price
    and not unlimited use: it is a finite balance that job costs are charged
-   against, and it cannot be bought or topped up while there are no payments.
+   against. More balance can be bought with a top-up (below).
 3. **Maximum authorized cost** — the ceiling you set with
    `--max-cost <dollars>` (API: `max_cost_micro`). It is a cap, not a charge
    and not the amount reserved: what is reserved from your balance, when the
@@ -82,6 +81,21 @@ after queueing (queued or processing).
    released. A job that fails, is cancelled or times out
    settles at $0 for itself, subject to the discovery-hold exception above.
 
+## Top-ups
+
+Beta accounts can buy **$20.00 of balance** (20,000,000 microdollars) at a
+time, through Stripe Checkout:
+
+| Package | Pix (BRL) | Card (USD) |
+|---|---|---|
+| $20.00 of balance | R$99.00 | $20.00 |
+
+`spyglass topup --pix` or `spyglass topup --card` prints the checkout link.
+The person paying opens it and completes the payment — an agent never pays on
+the user's behalf. Opening the link adds nothing: the balance lands only when
+the payment confirms, which for Pix is asynchronous. Check with
+`spyglass balance`. At most 10 checkout sessions per account per rolling hour.
+
 ## The server is the price authority
 
 This page is a readable copy; the API is the authority. Authenticated
@@ -99,7 +113,7 @@ response.
 
 ## Access
 
-Private beta, invite only, no public checkout. How access and authentication
+Private beta, invite only, no public sign-up. How access and authentication
 work: [/auth.md](/auth.md). Human-readable pricing guide with examples:
 [/docs/pricing](/docs/pricing). How discovery works:
 [/docs/object-discovery](/docs/object-discovery).
