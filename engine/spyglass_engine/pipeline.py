@@ -496,6 +496,12 @@ def annotate(inputs, concepts, output, predict, fmt="coco", max_frames=500, inte
         if fmt != "coco":
             (output / "labels").mkdir(exist_ok=True)
         records, entries, empty = [], [], []
+        # Executed coverage per delivered image (see coverage.py): the
+        # classes whose inference actually ran there, recorded as each
+        # frame is delivered. A failed frame delivers no image and
+        # declares nothing.
+        executed_by_image = {}
+        class_by_prompt = {spec["prompt"]: spec["class"] for spec in specs}
         polygon_conversion = export.empty_polygon_conversion() if fmt == "yolo-seg" else None
         from .sanitize import Sanitizer
 
@@ -529,6 +535,24 @@ def annotate(inputs, concepts, output, predict, fmt="coco", max_frames=500, inte
                     inference_seconds += predict_seconds
                     if first_predict_seconds is None:
                         first_predict_seconds = predict_seconds
+                # Coverage is what executed, not what was requested. A
+                # predictor that ran only part of the prompts on this
+                # frame declares them in last_executed_prompts (updated
+                # on every call); without a declaration, a returned
+                # call executed every prompt it was given. A malformed
+                # declaration fails the frame like any predictor error:
+                # guessing coverage is how false negatives ship.
+                declared = getattr(predict, "last_executed_prompts", None)
+                if declared is None:
+                    executed_classes = list(concepts)
+                elif isinstance(declared, (list, tuple)) and all(
+                        prompt in class_by_prompt for prompt in declared):
+                    executed_classes = [class_by_prompt[prompt]
+                                        for prompt in declared]
+                else:
+                    raise ValueError(
+                        f"last_executed_prompts {declared!r} is not a "
+                        f"subset of the requested prompts")
             except Exception as error:  # one bad frame must not silently sink or pass the whole job
                 failures.append({"source": source, "timestamp": timestamp, "error": f"{type(error).__name__}: {error}"})
                 frames_failed += 1
@@ -576,6 +600,7 @@ def annotate(inputs, concepts, output, predict, fmt="coco", max_frames=500, inte
                 # trusted negative.
                 entry["potentially_incomplete"] = True
             entries.append(entry)
+            executed_by_image[entry["image"]] = executed_classes
             if not detections:
                 empty.append(f"images/{name}.jpg")
             for d in detections:
@@ -620,8 +645,19 @@ def annotate(inputs, concepts, output, predict, fmt="coco", max_frames=500, inte
         "consolidation": "single_prompt_per_class",
     }} if any(spec["prompt_source"] == "explicit" for spec in specs) else {})
     sanitization = sanitizer.report_block(sanitize_seconds)
+    # Declared coverage, identical in manifest and report: which classes
+    # were actually searched on the delivered images, with which prompt,
+    # and where negative supervision is unknown (see coverage.py). A
+    # class outside searched_classes was not investigated in this batch;
+    # its absence is unknown, never a negative.
+    from .coverage import build_class_coverage
+
+    class_coverage = build_class_coverage(
+        specs, executed_by_image,
+        [entry["image"] for entry in entries], sanitization)
     export.write_json(output / "manifest.json", {
         "classes": concepts, "format": fmt, "model": info, **strategy_field, **detection,
+        "class_coverage": class_coverage,
         "sanitization": sanitization,
         **({"polygon_conversion": polygon_conversion} if polygon_conversion is not None else {}),
         "split": split_state,
@@ -654,6 +690,7 @@ def annotate(inputs, concepts, output, predict, fmt="coco", max_frames=500, inte
         "produced": {"video_frames": produced_video, "images": len(records) - produced_video},
         "images": len(records), "objects": sum(counts.values()), "objects_per_class": counts,
         "images_without_detections": empty,
+        "class_coverage": class_coverage,
         "sanitization": sanitization,
         **({"polygon_conversion": polygon_conversion} if polygon_conversion is not None else {}),
         "images_potentially_incomplete": sanitization["images_potentially_incomplete"],
@@ -693,7 +730,16 @@ def annotate(inputs, concepts, output, predict, fmt="coco", max_frames=500, inte
             + ". Conventional COCO/YOLO training tools do not read manifest.json, so this "
               "flag informs the consuming agent; it does not by itself stop training on "
               "incomplete annotations."]
-           if sanitization["images_potentially_incomplete"] else []),
+           if sanitization["images_potentially_incomplete"] else [])
+        + ([f"Negative supervision is unknown for "
+            f"{len(class_coverage['exceptions'])} image(s) in class_coverage.exceptions "
+            "(a searched class was not executed there, or a potentially valid instance "
+            "was dropped); positive annotations on those images remain valid. Classes "
+            "outside class_coverage.searched_classes were not investigated in this "
+            "batch: their absence is unknown, not a negative. Conventional COCO/YOLO "
+            "training tools do not read manifest.json, so masking unknown negatives "
+            "when merging batches is the consuming agent's job."]
+           if class_coverage["exceptions"] else []),
     }
     preview_started = time.monotonic()
     # The preview is visual evidence, not the dataset: a failure here must

@@ -36,6 +36,14 @@ from pathlib import Path
 from PIL import Image
 
 FORMATS = ("coco", "yolo", "yolo-seg")
+# Sanitization drop reasons that prove no instance was lost, so they
+# must not invalidate class coverage. Restated from coverage.py for
+# this independent read; a test pins the two copies equal.
+_NON_INVALIDATING_DROP_REASONS = frozenset({
+    "duplicate",
+    "duplicate_detection",
+    "box_outside_image",
+})
 _MAX_ISSUES = 100
 _EPS = 1e-6
 
@@ -680,6 +688,148 @@ def _warnings(images, classes, per_class, issues):
         issues.warning("duplicate_image_files", f"{duplicates} image files are exact duplicates of another")
 
 
+def _check_class_coverage(manifest, report, classes, images, sanitization,
+                          issues):
+    """Declared coverage correspondence (see coverage.py).
+
+    Absent from both files is a legacy delivery: coverage unknown,
+    never inferred from the class list, and not an error. Present in
+    one file only, or differing between them, is a mismatch. The block
+    must declare its semantics verbatim, searched classes must be a
+    distinct subset of the manifest classes with an effective prompt
+    each, and every exception must reference a delivered image and
+    searched classes only, invalidating the negative while preserving
+    positives. Sanitization cross-check: every drop that may have lost
+    a potentially valid instance must be covered by an exception for
+    that (image, class); proven non-instance drops must not be the
+    sole reason an exception exists.
+    """
+    coverage = report.get("class_coverage")
+    if manifest.get("class_coverage") != coverage:
+        issues.error("report_mismatch",
+                     "manifest and report class_coverage blocks differ")
+        return
+    if coverage is None:
+        return  # legacy delivery: coverage unknown, not absent
+    if not isinstance(coverage, dict):
+        issues.error("invalid_class_coverage",
+                     "class_coverage must be an object")
+        return
+    if coverage.get("schema_version") != 1:
+        issues.error("unsupported_schema_version",
+                     f"class_coverage schema_version "
+                     f"{coverage.get('schema_version')!r} != 1")
+    if coverage.get("scope") != "batch":
+        issues.error("invalid_class_coverage",
+                     f"class_coverage scope {coverage.get('scope')!r} "
+                     "!= 'batch'")
+    if coverage.get("unlisted_classes") != "unknown_not_absent":
+        issues.error("invalid_class_coverage",
+                     "class_coverage unlisted_classes must declare "
+                     "'unknown_not_absent'")
+    if coverage.get("searched_absence") != "not_detected_not_proven_absent":
+        issues.error("invalid_class_coverage",
+                     "class_coverage searched_absence must declare "
+                     "'not_detected_not_proven_absent'")
+    searched = coverage.get("searched_classes")
+    if not (isinstance(searched, list)
+            and all(isinstance(name, str) and name for name in searched)
+            and len(set(searched)) == len(searched)
+            and set(searched) <= set(classes)):
+        issues.error("invalid_class_coverage",
+                     f"class_coverage searched_classes {searched!r} must "
+                     f"be distinct manifest classes {classes}")
+        searched = []
+    prompts = coverage.get("searched_prompts")
+    if not (isinstance(prompts, dict)
+            and set(prompts) == set(searched)
+            and all(isinstance(prompt, str) and prompt
+                    for prompt in prompts.values())):
+        issues.error("invalid_class_coverage",
+                     "class_coverage searched_prompts must carry the "
+                     "effective prompt of every searched class, and no "
+                     "other class")
+    exceptions = coverage.get("exceptions")
+    if not isinstance(exceptions, list):
+        issues.error("invalid_class_coverage",
+                     "class_coverage exceptions must be a list")
+        return
+    delivered = {image["name"] for image in images}
+    covered = set()  # (image, class) pairs with unknown negative
+    seen_images = set()
+    for exception in exceptions:
+        if not isinstance(exception, dict):
+            issues.error("invalid_class_coverage",
+                         f"class_coverage exception {exception!r} must "
+                         "be an object")
+            continue
+        image = exception.get("image")
+        if image not in delivered:
+            issues.error("invalid_class_coverage",
+                         f"class_coverage exception image {image!r} is "
+                         "not a delivered image")
+            continue
+        if image in seen_images:
+            issues.error("invalid_class_coverage",
+                         f"class_coverage has more than one exception "
+                         f"for {image}")
+        seen_images.add(image)
+        names = exception.get("classes")
+        if names == "all_searched":
+            names = list(searched)
+        elif not (isinstance(names, list) and names
+                  and all(isinstance(name, str) for name in names)
+                  and len(set(names)) == len(names)
+                  and set(names) <= set(searched)):
+            issues.error("invalid_class_coverage",
+                         f"class_coverage exception for {image} "
+                         f"references classes {names!r} outside "
+                         f"searched_classes {searched}")
+            names = []
+        reasons = exception.get("reasons")
+        if not (isinstance(reasons, list) and reasons
+                and all(isinstance(reason, str) and reason
+                        for reason in reasons)):
+            issues.error("invalid_class_coverage",
+                         f"class_coverage exception for {image} must "
+                         "list its reasons")
+            reasons = []
+        if set(reasons) <= _NON_INVALIDATING_DROP_REASONS:
+            issues.error("invalid_class_coverage",
+                         f"class_coverage exception for {image} rests "
+                         f"only on proven non-instance drops {reasons}; "
+                         "they do not invalidate coverage")
+        if exception.get("negative_supervision") != "unknown":
+            issues.error("invalid_class_coverage",
+                         f"class_coverage exception for {image} must "
+                         "declare negative_supervision 'unknown'")
+        if exception.get("positives_preserved") is not True:
+            issues.error("invalid_class_coverage",
+                         f"class_coverage exception for {image} must "
+                         "declare positives_preserved true: an exception "
+                         "invalidates the negative, never the positives")
+        covered.update((image, name) for name in names)
+    # Every potentially-valid instance sanitization dropped must land
+    # in an exception; a drop that cannot be attributed to a searched
+    # class must unknown every searched class on that image.
+    if isinstance(sanitization, dict):
+        for drop in sanitization.get("drops", []):
+            if not isinstance(drop, dict) \
+                    or drop.get("reason") in _NON_INVALIDATING_DROP_REASONS:
+                continue
+            image, name = drop.get("image"), drop.get("class")
+            if image not in delivered:
+                continue
+            required = [name] if name in searched else list(searched)
+            missing = [n for n in required if (image, n) not in covered]
+            if missing:
+                issues.error(
+                    "invalid_class_coverage",
+                    f"sanitization dropped a potentially valid {name!r} "
+                    f"instance on {image} ({drop.get('reason')}) but "
+                    f"class_coverage has no exception covering {missing}")
+
+
 def validate_dataset(output):
     """Validate the dataset written under output; return the report block.
 
@@ -810,6 +960,8 @@ def validate_dataset(output):
             issues.error("report_mismatch", "sanitization dropped_by_reason does not sum to dropped_total")
     if manifest.get("split") != report.get("split"):
         issues.error("report_mismatch", "manifest and report split states differ")
+    _check_class_coverage(manifest, report, classes, images, sanitization,
+                          issues)
     # Polygon-conversion correspondence (yolo-seg only): manifest and
     # report must carry the identical magnitude block, it must declare
     # itself lossy, and its instance count must match the delivery.
