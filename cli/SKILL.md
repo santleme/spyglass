@@ -375,6 +375,26 @@ too when known. A source count above one does not establish independence;
 Indices are local to each delivery. Earlier deliveries without `split` are
 unsplit too.
 
+Each delivery also declares `class_coverage` in `manifest.json` and
+`report.json`: `searched_classes` are the classes actually investigated on
+the delivered images, `searched_prompts` the effective prompt asked for each
+(the default is the class name), and `exceptions` the images where negative
+supervision for a searched class is unknown — the class was not executed
+there, or a potentially valid instance was dropped. An exception invalidates
+only the negative: positive annotations on that image remain valid. A class
+outside `searched_classes` was not investigated in that batch: its absence
+is unknown, not a negative, and a searched class with no annotations was
+not detected, which does not prove absence either. When merging batches
+with different `searched_classes`, never treat an unsearched class as
+absent: annotate only the missing classes on the older images, or train
+with partial supervision masking unknown negatives per image when the
+trainer supports it, or keep the batches separate. The same exported class
+searched with a different prompt (say `person` via `worker wearing a
+helmet`) is not the same coverage; judge the inclusion direction before
+merging. Conventional COCO/YOLO training tools do not read `manifest.json`:
+applying this rule is your job, agent. Earlier deliveries without
+`class_coverage` have unknown coverage; never infer it from the class list.
+
 After integrating a delivery into an existing dataset — remapped class IDs, merged folders,
 your own train/val split — you may audit the result with
 [labelint](https://github.com/lehuuchinh/labelint-rust), an independent dataset linter:
