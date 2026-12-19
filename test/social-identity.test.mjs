@@ -4,7 +4,7 @@ import path from "node:path";
 import test from "node:test";
 
 // Guards for the social card and the structured identity around it. The
-// og:image is the static public/og-image.png (1200x630), served from this
+// og:image is the static public/og-image-v2.jpg (1200x630), served from this
 // domain (no generated card, which would emit a conflicting tag);
 // layout.tsx metadata must point at it with the real dimensions, and the
 // Twitter card must be the large-image variant. The JSON-LD logo/image
@@ -24,32 +24,48 @@ test("layout metadata advertises the generated 1200x630 social card", () => {
   assert.ok(layout.includes('metadataBase: new URL("https://spyglass.run")'));
   // Open Graph: coherent title/description plus the card with dimensions.
   assert.ok(layout.includes('title: "spyglass: let your agent see more"'));
+  const ALT = "spyglass: From footage to datasets. A photo of a bald eagle shown raw on the left and annotated by spyglass on the right, with a bounding box and a segmentation mask.";
   assert.ok(layout.includes(
-    'images: [{ url: "/og-image.png", width: 1200, height: 630, alt: "spyglass: turn any video into a labeled dataset" }]',
+    `images: [{ url: "/og-image-v2.jpg", width: 1200, height: 630, alt: "${ALT}", type: "image/jpeg" }]`,
   ));
   // Twitter/X: large card, same image, same title/description as Open Graph.
   assert.ok(layout.includes('card: "summary_large_image"'));
-  assert.ok(layout.includes('images: ["/og-image.png"]'));
+  assert.ok(layout.includes(`images: [{ url: "/og-image-v2.jpg", width: 1200, height: 630, alt: "${ALT}" }]`));
+  // The versioned name busts crawler caches; the superseded card must not be referenced anywhere.
+  assert.doesNotMatch(layout, /og-image\.png/);
 });
 
-test("the social card is a static 1200x630 PNG served from public/", () => {
-  const file = path.join(root, "public/og-image.png");
-  assert.ok(existsSync(file), "public/og-image.png missing");
+test("the social card is a static 1200x630 JPEG served from public/", () => {
+  const file = path.join(root, "public/og-image-v2.jpg");
+  assert.ok(existsSync(file), "public/og-image-v2.jpg missing");
   assert.ok(!existsSync(path.join(root, "src/app/opengraph-image.tsx")), "generated card would emit a conflicting og:image");
-  const png = readFileSync(file);
-  assert.equal(png.subarray(1, 4).toString(), "PNG");
-  assert.equal(png.readUInt32BE(16), 1200);
-  assert.equal(png.readUInt32BE(20), 630);
+  const jpg = readFileSync(file);
+  assert.equal(jpg.readUInt16BE(0), 0xffd8, "not a JPEG");
+  // Walk markers to the first start-of-frame segment, which holds height then width.
+  let offset = 2;
+  while (offset < jpg.length) {
+    assert.equal(jpg[offset], 0xff);
+    const marker = jpg[offset + 1];
+    if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+      assert.equal(jpg.readUInt16BE(offset + 7), 1200, "width");
+      assert.equal(jpg.readUInt16BE(offset + 5), 630, "height");
+      break;
+    }
+    offset += 2 + jpg.readUInt16BE(offset + 2);
+  }
+  assert.ok(offset < jpg.length, "no frame header found");
+  // WhatsApp and some crawlers drop cards that are too heavy.
+  assert.ok(jpg.length < 300 * 1024, `card is ${jpg.length} bytes, keep it under 300 KB`);
 });
 
 test("JSON-LD logo and image point at assets this repo serves", () => {
   assert.ok(existsSync(path.join(root, "src/app/logo.png/route.tsx")), "logo generator missing");
-  assert.ok(existsSync(path.join(root, "public/og-image.png")), "social card missing");
+  assert.ok(existsSync(path.join(root, "public/og-image-v2.jpg")), "social card missing");
   const page = read("src/app/page.tsx");
   assert.ok(page.includes('url: "https://spyglass.run/logo.png"'));
   assert.ok(page.includes('contentUrl: "https://spyglass.run/logo.png"'));
   assert.doesNotMatch(page, /logo[^}]*icon\.svg/, "JSON-LD logo must not point at the 32x32 favicon SVG");
-  assert.ok(page.includes('image: "https://spyglass.run/og-image.png"'));
+  assert.ok(page.includes('image: "https://spyglass.run/og-image-v2.jpg"'));
   // Verified profiles only; no invented contact or entity details.
   assert.ok(page.includes('"https://github.com/santleme/spyglass"'));
   assert.ok(page.includes('"https://www.npmjs.com/package/@spyglass-ai/cli"'));
