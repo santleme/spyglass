@@ -25,10 +25,18 @@ API's, and `RUNNER_PORT` sets the port (default 8788).
 
 ## Run on Modal (costs money)
 
-`modal_service.py` is the deployed runner (`modal deploy modal_service.py`). `modal_app.py` is a one-off
-experiment script; see its docstring. Both select/extract frames before inference; the experiment script passes
-that same selection to export after GPU inference so video probing and decoding are not repeated.
-Guards: one GPU at most, none kept warm, 30 s idle window, 15 min timeout, no retries, 100 images per run.
+`modal_service.py` is the deployed runner (`modal deploy modal_service.py`) and `discover_app.py` the
+deployed discovery app (`modal deploy discover_app.py`); `.github/workflows/deploy.yml` deploys both.
+`modal_app.py` is a one-off experiment script; see its docstring. Both select/extract frames before
+inference; the experiment script passes that same selection to export after GPU inference so video probing
+and decoding are not repeated.
+Deployed guards, exactly as coded: the runner (`modal_service.py`) is an L4 (`GPU` in `modal_app.py`) with
+8 CPU, `min_containers=0`, `max_containers=10`, `scaledown_window=30`, `timeout=60 * 60` (60 min) and
+`retries=0`; discovery (`discover_app.py`) is a T4 with 4 CPU, `min_containers=0`, `max_containers=10`,
+`scaledown_window=30`, `timeout=20 * 60` (20 min) and `retries=0`. Each submit endpoint is also capped at
+`max_containers=10`. Nothing is kept warm in either app. (The one-GPU, 15 min, 100-images-per-run guards
+belong to the `modal_app.py` experiment script only — `max_containers=1`, `timeout=15 * 60`,
+`MAX_IMAGES = 100` — not to the deployed services.)
 Set a spending limit in the Modal dashboard before the first run.
 
 ## Licence of the model
@@ -41,6 +49,10 @@ before selling.
 
 ## Known limits
 
+- Input folders diverge by entry point, deliberately: the engine CLI (`python -m spyglass_engine`, via
+  `frames.collect`) reads a folder **recursively**, while the `spyglass` CLI collects only the folder's top
+  level and warns that subdirectories are not read. Same folder, different file set — flatten first if the
+  two must agree.
 - Output tree depth is a contract with the API: delivered paths are root files plus one directory level (`images/`, `labels/`), because the API's `safePath` accepts at most one `/` and no dot-prefixed segment. Nesting deeper (e.g. per-split `train/val` folders) fails delivery with `400 bad_path` after inference; `tests/test_output_contract.py` pins the layout for every format.
 - Instances are annotated per frame; no tracking.
 - YOLO segmentation joins disconnected parts of each instance into one polygon with narrow seams (lossy: seam pixels added, holes filled, sub-polygon parts dropped; magnitude in the `polygon_conversion` block of report.json and manifest.json). COCO RLE is lossless.
