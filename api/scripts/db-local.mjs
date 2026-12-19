@@ -46,10 +46,24 @@ const indexes = JSON.parse(d1("--command", "SELECT name FROM sqlite_master WHERE
 if (!indexes[0]?.results?.length) d1("--file", "migrations/0010_email_is_identity.sql");
 const jobColumns = JSON.parse(d1("--command", "PRAGMA table_info(jobs)", "--json"));
 if (!jobColumns[0]?.results?.some((column) => column.name === "purged_at")) d1("--file", "migrations/0004_idempotency_tombstone.sql");
-const ledgerColumns = JSON.parse(d1("--command", "PRAGMA table_info(ledger)", "--json"));
-if (!ledgerColumns[0]?.results?.some((column) => column.name === "unit")) d1("--file", "migrations/0005_ledger_unit.sql");
+// 0005 and 0007 each add several columns and SQLite has no ADD COLUMN
+// IF NOT EXISTS: gating the whole file on one column strands a partially
+// applied migration or re-runs it into a duplicate-column failure. Gate
+// every added column on its own (fresh PRAGMA each time) and apply only
+// the missing ALTER, mirroring deploy.yml, so any partial state
+// converges idempotently.
+const addColumnIfMissing = (table, column, alter) => {
+  const columns = JSON.parse(d1("--command", `PRAGMA table_info(${table})`, "--json"));
+  if (!columns[0]?.results?.some((entry) => entry.name === column)) d1("--command", alter);
+};
+// migrations/0005_ledger_unit.sql, one gated ALTER per column:
+addColumnIfMissing("ledger", "unit", "ALTER TABLE ledger ADD COLUMN unit TEXT NOT NULL DEFAULT 'credit';");
+addColumnIfMissing("jobs", "unit", "ALTER TABLE jobs ADD COLUMN unit TEXT NOT NULL DEFAULT 'credit';");
 if (!jobColumns[0]?.results?.some((column) => column.name === "progress")) d1("--file", "migrations/0006_job_progress.sql");
-if (!jobColumns[0]?.results?.some((column) => column.name === "queued_at_ms")) d1("--file", "migrations/0007_job_timings.sql");
+// migrations/0007_job_timings.sql, one gated ALTER per column:
+addColumnIfMissing("jobs", "queued_at_ms", "ALTER TABLE jobs ADD COLUMN queued_at_ms INTEGER;");
+addColumnIfMissing("jobs", "processing_at_ms", "ALTER TABLE jobs ADD COLUMN processing_at_ms INTEGER;");
+addColumnIfMissing("jobs", "finished_at_ms", "ALTER TABLE jobs ADD COLUMN finished_at_ms INTEGER;");
 if (!jobColumns[0]?.results?.some((column) => column.name === "dispatched_at_ms")) d1("--file", "migrations/0008_job_dispatch.sql");
 // 0011: Stripe payments table. schema.sql already creates it on a fresh
 // database; this upgrades a local database from before billing existed.

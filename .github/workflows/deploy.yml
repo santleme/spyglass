@@ -99,18 +99,29 @@ jobs:
           if ! echo "$columns" | grep -q purged_at; then
             npx wrangler d1 execute spyglass --remote --command="$(cat migrations/0004_idempotency_tombstone.sql)"
           fi
-          columns=$(npx wrangler d1 execute spyglass --remote --json --command "SELECT name FROM pragma_table_info('ledger')")
-          if ! echo "$columns" | grep -q '"unit"'; then
-            npx wrangler d1 execute spyglass --remote --command="$(cat migrations/0005_ledger_unit.sql)"
-          fi
+          # 0005 and 0007 each add several columns and SQLite has no
+          # ADD COLUMN IF NOT EXISTS: gating the whole file on one column
+          # strands a partially applied migration (the gate column landed,
+          # the rest never runs) or re-runs it into a duplicate-column
+          # failure. Gate every added column on its own and apply only the
+          # missing ALTER, so any partial state converges idempotently.
+          add_column_if_missing() {
+            columns=$(npx wrangler d1 execute spyglass --remote --json --command "SELECT name FROM pragma_table_info('$1')")
+            if ! echo "$columns" | grep -q "\"$2\""; then
+              npx wrangler d1 execute spyglass --remote --command="$3"
+            fi
+          }
+          # migrations/0005_ledger_unit.sql, one gated ALTER per column:
+          add_column_if_missing ledger unit "ALTER TABLE ledger ADD COLUMN unit TEXT NOT NULL DEFAULT 'credit';"
+          add_column_if_missing jobs unit "ALTER TABLE jobs ADD COLUMN unit TEXT NOT NULL DEFAULT 'credit';"
           columns=$(npx wrangler d1 execute spyglass --remote --json --command "SELECT name FROM pragma_table_info('jobs')")
           if ! echo "$columns" | grep -q '"progress"'; then
             npx wrangler d1 execute spyglass --remote --command="$(cat migrations/0006_job_progress.sql)"
           fi
-          columns=$(npx wrangler d1 execute spyglass --remote --json --command "SELECT name FROM pragma_table_info('jobs')")
-          if ! echo "$columns" | grep -q queued_at_ms; then
-            npx wrangler d1 execute spyglass --remote --command="$(cat migrations/0007_job_timings.sql)"
-          fi
+          # migrations/0007_job_timings.sql, one gated ALTER per column:
+          add_column_if_missing jobs queued_at_ms "ALTER TABLE jobs ADD COLUMN queued_at_ms INTEGER;"
+          add_column_if_missing jobs processing_at_ms "ALTER TABLE jobs ADD COLUMN processing_at_ms INTEGER;"
+          add_column_if_missing jobs finished_at_ms "ALTER TABLE jobs ADD COLUMN finished_at_ms INTEGER;"
           columns=$(npx wrangler d1 execute spyglass --remote --json --command "SELECT name FROM pragma_table_info('jobs')")
           if ! echo "$columns" | grep -q dispatched_at_ms; then
             npx wrangler d1 execute spyglass --remote --command="$(cat migrations/0008_job_dispatch.sql)"
