@@ -82,3 +82,45 @@ test("the CLI fallback part size matches the API partBytes", () => {
   const cli = partSizeConstant("cli/src/index.ts", /FALLBACK_PART_SIZE = (\d+) \* 1024 \*\* (\d+)/);
   assert.equal(cli, api, "cli FALLBACK_PART_SIZE drifted from api LIMITS.partBytes");
 });
+
+test("engine payload limits match the API LIMITS they guard", () => {
+  // payload.py re-checks at submit time what the API enforced when it
+  // planned the job. If one side moves alone, the engine either refuses
+  // jobs the API sold or accepts payloads the API would never plan.
+  const api = read("api/src/index.ts");
+  const limitsBlock = api.match(/const LIMITS = \{([^}]*)\}/);
+  assert.ok(limitsBlock, "api/src/index.ts no longer declares LIMITS as one object; update this guard");
+  const limit = (name) => {
+    const match = limitsBlock[1].match(new RegExp(`${name}:\\s*([0-9][0-9_]*)`));
+    assert.ok(match, `LIMITS.${name} is gone from api/src/index.ts; update this guard`);
+    return Number(match[1].replaceAll("_", ""));
+  };
+  const payload = read("engine/spyglass_engine/payload.py");
+  const constant = (name) => {
+    const match = payload.match(new RegExp(`^${name} = ([0-9][0-9_]*)$`, "m"));
+    assert.ok(match, `payload.py no longer declares ${name} as a plain integer; update this guard`);
+    return Number(match[1].replaceAll("_", ""));
+  };
+  const pairs = [
+    ["MAX_FILES", "files"],
+    ["MAX_CONCEPTS", "concepts"],
+    ["MAX_ANNOTATE_FRAMES", "frames"],
+    ["MAX_DISCOVER_FRAMES", "discoverFrames"],
+  ];
+  for (const [engineName, apiName] of pairs)
+    assert.equal(constant(engineName), limit(apiName),
+      `payload.py ${engineName} drifted from api LIMITS.${apiName}`);
+});
+
+test("SQL fragment builders re-check placeholders at runtime", () => {
+  // SqlPlaceholder is a compile-time type only; the builders interpolate
+  // into query text, so each interpolation goes through sqlPlaceholder(),
+  // which throws on anything that is not ? or ?N. Pin the guard and its
+  // call sites: a new builder interpolating a raw argument fails here.
+  const api = read("api/src/index.ts");
+  assert.ok(api.includes("if (!/^\\?\\d*$/.test(value)) throw"),
+    "sqlPlaceholder no longer throws on a non-placeholder");
+  const guarded = [...api.matchAll(/\$\{sqlPlaceholder\(/g)].length;
+  assert.equal(guarded, 9,
+    `expected 9 guarded placeholder interpolations (laterAttempt, spentSince, spentGlobalSince, linkTaken, assetInUse), found ${guarded}; a new SQL builder must guard its placeholders and update this count`);
+});
