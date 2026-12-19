@@ -141,11 +141,9 @@ Locally, secrets go in `.dev.vars`; in production, `wrangler secret put <name>`.
 
 ## Not done yet
 
-- Payments (Stripe): top-up checkout + webhook are implemented (see `STRIPE.md`) and the CLI
-  sells through them (`spyglass topup --pix|--card`, which only mints the hosted checkout URL),
-  but both stay `billing_not_configured` until the founders open the Stripe account and set
-  the secrets; until then free balance is still only granted by the admin and no landing page
-  sells. Checkout creation is capped at 10 sessions per account per rolling hour
+- Payments (Stripe) are live since 2026-12-18: top-up checkout + webhook (see `STRIPE.md`),
+  sold through the CLI (`spyglass topup --pix|--card`, which only mints the hosted checkout
+  URL). Checkout creation is capped at 10 sessions per account per rolling hour
   (`429 rate_limited` past that).
 - Accounts are invite-link based; there is no self sign-up or email verification. A link stays valid until a new one is made.
 - A job that fails is free for the user, although the GPU may already have run.

@@ -49,21 +49,21 @@ const LD = {
       offers: [
         {
           "@type": "Offer", name: "Video annotation",
-          description: "Private beta, invite only; no public checkout or payments yet. Invited accounts receive free processing balance.",
+          description: "Private beta, invite only. Invited accounts receive $20 of free processing balance and can top up $20 more for R$99 by Pix or US$20 by card.",
           url: "https://spyglass.run/docs/pricing", price: "0.10", priceCurrency: "USD",
           availability: "https://schema.org/LimitedAvailability",
           priceSpecification: { "@type": "UnitPriceSpecification", price: "0.10", priceCurrency: "USD", unitText: "per minute of video at 1 FPS" },
         },
         {
           "@type": "Offer", name: "Image annotation",
-          description: "Private beta, invite only; no public checkout or payments yet. Invited accounts receive free processing balance.",
+          description: "Private beta, invite only. Invited accounts receive $20 of free processing balance and can top up $20 more for R$99 by Pix or US$20 by card.",
           url: "https://spyglass.run/docs/pricing", price: "2.00", priceCurrency: "USD",
           availability: "https://schema.org/LimitedAvailability",
           priceSpecification: { "@type": "UnitPriceSpecification", price: "2.00", priceCurrency: "USD", unitText: "per 1,000 images" },
         },
         {
           "@type": "Offer", name: "Standalone object discovery",
-          description: "Private beta, invite only; no public checkout or payments yet. Included with annotate; standalone discovery is $0 when it finds nothing.",
+          description: "Private beta, invite only. Included with annotate; standalone discovery is $0 when it finds nothing.",
           url: "https://spyglass.run/docs/pricing", price: "0.25", priceCurrency: "USD",
           availability: "https://schema.org/LimitedAvailability",
           priceSpecification: { "@type": "UnitPriceSpecification", price: "0.25", priceCurrency: "USD", unitText: "per standalone discovery execution that finds objects" },
@@ -114,7 +114,7 @@ export default function Home() {
             <a className="hero-cta" href="#demo">
               Request access ▷
             </a>
-            <p className="hero-note">Private beta, by invitation. No payments yet.</p>
+            <p className="hero-note">Private beta, by invitation. $20 of free balance to start.</p>
           </div>
         </section>
 

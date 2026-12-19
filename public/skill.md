@@ -357,12 +357,10 @@ they pay. With their go-ahead, run exactly one of:
 charged in USD)
 
 It prints a hosted Stripe Checkout link (`checkout_url`, with `amount_minor`/`currency` charged
-and `credit_usd` of balance bought). Hand the link to the user to complete; opening it credits
-nothing. The balance lands when the payment confirms — Pix confirms asynchronously — so verify
-with `spyglass balance --json` before starting the job that needed it, and do not mint a second
-checkout while one is unpaid. Until payments are enabled on the deployment, `topup` answers
-`billing_not_configured` and charges nothing: report that honestly, do not retry in a loop, and
-balance still comes from invites.
+and `credit_usd` of balance bought) for one package: $20 of balance for R$99 by Pix or US$20 by
+card. Hand the link to the user to complete; opening it credits nothing. The balance lands when
+the payment confirms — Pix confirms asynchronously — so verify with `spyglass balance --json`
+before starting the job that needed it, and do not mint a second checkout while one is unpaid.
 
 ## 6. Optional: audit the merged dataset
 

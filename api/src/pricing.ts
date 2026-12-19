@@ -27,9 +27,9 @@ export const PRICING = {
 /**
  * The one prepaid top-up package sold through Stripe Checkout. The same
  * US$20 of balance is priced per payment rail: card in USD, Pix in BRL
- * (Pix only settles in BRL). PROPOSED PRICES, not yet confirmed by the
- * founders (2026-12-18): change them here and nowhere else, and re-check
- * the BRL price against the exchange rate before enabling live payments.
+ * (Pix only settles in BRL). Prices confirmed by the founders and live
+ * since 2026-12-18: change them here and nowhere else, and re-check the
+ * BRL price against the exchange rate when it moves.
  * Amounts are in each currency's minor unit (cents/centavos), which is
  * what Stripe charges; the credited balance stays microdollars.
  */

@@ -158,7 +158,7 @@
       "post": {
         "operationId": "createBillingCheckout",
         "summary": "Open a Stripe Checkout to top up the balance",
-        "description": "Returns a hosted Stripe Checkout URL for the one prepaid balance package (US$20 of balance; Pix in BRL, card in USD). Opening the checkout credits nothing: the balance is credited when the payment confirms, which for Pix is asynchronous. Send the payer to checkout_url. Answers 503 billing_not_configured while payments are not enabled on the deployment. At most 10 checkout sessions per account per rolling hour; past that, 429 rate_limited with Retry-After. The request body is exactly {payment_method} — extra fields are refused with 400 bad_billing_method.",
+        "description": "Returns a hosted Stripe Checkout URL for the one prepaid balance package: US$20 of balance for R$99 by Pix (BRL) or US$20 by card (USD). Opening the checkout credits nothing: the balance is credited when the payment confirms, which for Pix is asynchronous. Send the payer to checkout_url; an agent never pays for the user. At most 10 checkout sessions per account per rolling hour; past that, 429 rate_limited with Retry-After. The request body is exactly {payment_method} — extra fields are refused with 400 bad_billing_method.",
         "tags": [
           "Account"
         ],

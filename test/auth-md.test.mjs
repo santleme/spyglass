@@ -191,12 +191,17 @@ test("prices and balance on the surfaces match api/src/pricing.ts", () => {
   const imagesPer1000 = pricingConstant("image_usd_per_1000");
   const discover = pricingConstant("discover_standalone_micro") / 1_000_000;
   const grant = pricingConstant("beta_grant_micro") / 1_000_000;
+  const topupCredit = pricingConstant("credit_micro") / 1_000_000;
+  const topupCard = pricingConstant("card_amount_minor") / 100;
+  const topupPix = pricingConstant("pix_amount_minor") / 100;
 
   const index = read("public/index.md");
   for (const expected of [
     `${money(grant)} of free processing balance`,
     `${money(videoPerMinute)}/min at 1 FPS`,
     `images ${money(imagesPer1000)} per 1,000`,
+    `R$${topupPix} by Pix`,
+    `US$${topupCard} by card`,
   ]) {
     assert.ok(index.includes(expected), `index.md is missing ${expected}`);
   }
@@ -213,7 +218,7 @@ test("prices and balance on the surfaces match api/src/pricing.ts", () => {
 
   // No other dollar amount may appear on any guarded surface: an edited
   // price or balance anywhere is a number the server does not charge/grant.
-  const allowed = new Set([0, videoPerMinute, imagesPer1000, discover, grant]);
+  const allowed = new Set([0, videoPerMinute, imagesPer1000, discover, grant, topupCredit, topupCard, topupPix]);
   for (const surface of SURFACES) {
     for (const match of read(surface).matchAll(/\$(\d+(?:\.\d+)?)/g)) {
       assert.ok(

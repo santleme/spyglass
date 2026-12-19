@@ -134,7 +134,7 @@ test("home JSON-LD is an honest Organization + SoftwareApplication graph", () =>
     assert.equal(offer.priceCurrency, "USD", name);
     assert.equal(offer.url, "https://spyglass.run/docs/pricing", name);
     assert.equal(offer.availability, "https://schema.org/LimitedAvailability", name);
-    assert.match(offer.description, /Private beta, invite only; no public checkout or payments yet/, name);
+    assert.match(offer.description, /Private beta, invite only\./, name);
     assert.equal(offer.priceSpecification["@type"], "UnitPriceSpecification", name);
     assert.equal(offer.priceSpecification.price, price, name);
     assert.equal(offer.priceSpecification.priceCurrency, "USD", name);

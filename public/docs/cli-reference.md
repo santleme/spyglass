@@ -27,6 +27,7 @@ spyglass <command> [options]
 | `login` | Signs in through the browser. Prints a URL and a code. |
 | `whoami` | Prints the account email, or its `user_id` on legacy accounts without one. |
 | `balance` | Prints the dollar balance and the recent ledger entries. |
+| `topup --pix` / `topup --card` | Prints a Stripe Checkout link for $20 of balance: R$99 by Pix or US$20 by card. The person paying opens it; the balance lands when the payment confirms. |
 | `logout` | Revokes the token and deletes the saved config. |
 | `limits` | Prints the balance and the active jobs. |
 | `doctor` | Checks the version, the API and the login. |
